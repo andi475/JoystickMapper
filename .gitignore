@@ -1,0 +1,8 @@
+# personal mapping and runtime files
+mapper_config.json
+mapper_config.json.tmp
+mapper_error.log
+
+# Python
+__pycache__/
+*.pyc

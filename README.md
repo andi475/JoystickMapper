@@ -1,0 +1,100 @@
+# Joystick Mapper
+
+Joystick Mapper combines several game controllers into virtual ones. It can replace
+Joystick Gremlin for simple setups. It works with joysticks, throttles, a 3Dconnexion
+SpaceNavigator and any other game controller Windows sees.
+
+- **Outputs:** vJoy devices and virtual **Xbox 360 controllers** (XInput, for games that only support gamepads).
+- **Merge inputs:** several inputs on one output axis are **added together**. For example, a stick twist and a SpaceNavigator can share one axis.
+- **Per-input settings:** invert, response curve, deadzone, input half (`In`) and output half (`Out`). With these you can, for example, split a stick axis onto two outputs or use a full throttle travel as forward-only thrust.
+- **Buttons and hats:** map buttons and hats to vJoy buttons, POV hats, Xbox buttons or the D-pad. You can also map all buttons of a device in one click.
+- **3Dconnexion SpaceNavigator** support. Its axes are read directly, because Windows reports them as values that keep adding up.
+- **Gremlin import:** imports **Joystick Gremlin R13 profiles**, including axis curves.
+- **Live editor:** every input and output shows a live bar. To map, select an input and click **+ Add** at the output you want.
+
+![Editor](docs/screenshot.png)
+
+## Requirements
+
+- Windows 10 or 11.
+- [Python 3.9 or newer](https://www.python.org/downloads/windows/). During setup, tick **"Add python.exe to PATH"**.
+- **vJoy driver.** For Windows 10/11, use the signed build from
+  [BrunnerInnovation/vJoy](https://github.com/BrunnerInnovation/vJoy/releases). Older fallback: [jshafer817/vJoy 2.1.9.1](https://github.com/jshafer817/vJoy/releases).
+  After installing it, open **Configure vJoy** and enable device 1 (more if you like) with the axes and buttons you need.
+- Optional: **ViGEmBus** for the Xbox 360 output. The installer offers to set it up.
+- Optional: **[HidHide](https://github.com/nefarius/HidHide)** to hide your real devices from games, so the game only sees the virtual ones.
+
+## Install
+
+1. Download this folder (on GitHub: **Code → Download ZIP**) and unzip it somewhere permanent, for example `Documents\JoystickMapper`.
+2. Double-click **`install.bat`**. It does four things:
+   - installs the Python packages (`hidapi`, `pyvjoy`, `pygame-ce`, optionally `vgamepad`)
+   - asks whether you want Xbox controller support
+   - creates two Start Menu entries: **Joystick Mapper** and **Joystick Mapper - Play**
+   - checks vJoy, ViGEmBus, HidHide and your devices, and tells you what's missing
+
+If you move the folder later, run `install.bat` again so the shortcuts point to the new place.
+
+## Use
+
+| Start | What it does |
+|---|---|
+| **Joystick Mapper** (Start Menu) or `start_editor.bat` | Opens the editor. While the editor is open it also sends your mapping to vJoy and the Xbox pads. The **Output** button turns that off. |
+| **Joystick Mapper - Play** (Start Menu) or `play.bat` | Runs your saved mapping without the editor. When you click **Save** in the editor, it reloads the mapping automatically. Close its window to stop. |
+
+### Mapping
+1. On the left, move or press something on a device. That input lights up. Click it to select it.
+2. On the right, pick a tab: **vJoy 1, vJoy 2, …** or **Xbox 1, …**
+3. Map the selected input:
+   - **Axes and hats:** every output axis, POV hat and the D-pad is a card with a live bar. Click **+ Add** on the one you want. The outputs the selected input is already on are framed in blue.
+   - **Buttons and hat directions:** choose the target button in the panel at the top.
+4. Adjust each mapped input: **Invert**, **Curve**, **DZ** (deadzone), **In** and **Out**.
+5. Click **Save**. Your mapping is stored in `mapper_config.json` in this folder.
+
+Output bars are **green** while that output is actually being sent and **gray** otherwise.
+
+### Input and output halves
+| Goal | In | Out |
+|---|---|---|
+| Full throttle travel → forward thrust only | full | + half |
+| Split a stick axis: forward → axis A | + half | + half |
+| … and back → axis B | - half | + half |
+| Stick forward → Xbox RT, back → LT | + half / - half | (trigger) |
+
+### Xbox controller output
+- **Sticks** go from -1 to +1. **Triggers** go from 0 to 1.
+- Xbox sticks count "up" as positive. Flight sticks usually report "forward" as negative, so use **Invert** on Y axes if needed.
+- Up to 4 virtual pads. A pad is plugged in only while it has mappings and output is on.
+
+### Joystick Gremlin import
+Click **Import Gremlin profile…** and pick your `.xml`. It imports these remaps, including response curves:
+- axis → vJoy axis
+- button → vJoy button
+- hat → POV hat
+
+It doesn't import macros, modes or conditions. Check the axes afterwards: Gremlin and this tool number some axes differently.
+
+## Troubleshooting
+
+- **First, run** `python check_setup.py`. It lists what's missing.
+- **A joystick doesn't appear in the editor:** HidHide is probably hiding it. In the HidHide configuration, add the `python.exe` that `check_setup.py` prints to **Applications**.
+- **"in use by another program" on a vJoy tab:** Joystick Gremlin, or a second copy of the mapper (Play mode), is using that vJoy device. Only one program can feed a vJoy device at a time.
+- **The editor doesn't start:** an error message appears and is also written to `mapper_error.log`. To see all output, open a terminal in this folder and run `python mapper_ui.py`.
+- **The game sees inputs twice:** hide your real devices (and vJoy, if you only use the Xbox output) from the game with HidHide.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `mapper_ui.py` | Editor |
+| `mapper_run.py` | Play mode (no window) |
+| `mapper_core.py` | Shared engine: devices, curves, vJoy and Xbox output |
+| `gremlin_import.py` | Joystick Gremlin profile import |
+| `check_setup.py` | Setup diagnostics |
+| `Icon.svg` / `icon.ico` / `make_icon.py` | App icon. `make_icon.py` builds `icon.ico` for the shortcuts from the SVG. |
+| `install.bat` / `install.ps1` | Installer |
+| `mapper_config.json` | Your mappings (created when you save; not shared via git) |
+
+## License
+
+[MIT](LICENSE). vJoy, ViGEmBus, HidHide and the Python packages used here have their own licenses.
