@@ -59,12 +59,12 @@ The editor has three columns:
 
 | Column | What it shows |
 |---|---|
-| **Inputs** (left) | every device, axis, button and hat direction, with live values. `×2` means that input feeds two outputs. |
+| **Inputs** (left) | every device, axis, button and hat direction, with live values. `×2` means that input feeds two outputs of the selected tab; buttons mapped on that tab are shaded lighter. |
 | **Overview** (middle) | every output of the selected vJoy / Xbox tab in one compact list: axes with live bars, then a grid of buttons followed by the four directions of each POV hat (`1↑ 1→ 1↓ 1←`), like the hats after the buttons on the left. `×2` means two inputs feed that output. |
 | **Details** (right) | the output you clicked in the overview, with all its inputs and their settings. The overview row you clicked and everything the details column shows for it sit on one joined, outlined background, so you can see which output is shown. |
 
-1. On the left, move or press something on a device. That input lights up. Click it to select it.
-2. At the top, pick a tab: **vJoy 1, vJoy 2, …** or **Xbox 1, …**
+1. On the left, move or press something on a device. That input lights up. Click it to select it; click it again to unselect it.
+2. At the top, pick a tab: **vJoy 1, vJoy 2, …** or **Xbox 1, …**. **+** adds another Xbox pad.
 3. Map the selected input:
    - **Axes:** click **+ Add** on the row you want in the overview.
    - **Buttons and hat directions:** choose the target button at the top of the details column and click **Map**. Or click a button cell or a POV direction (↑ → ↓ ←) in the overview and click **+ Add** in the details column.
@@ -108,7 +108,8 @@ Calibrated axes show **cal** next to their name. Right-click → **Reset calibra
 ### Xbox controller output
 - **Sticks** go from -1 to +1. **Triggers** go from 0 to 1.
 - Xbox sticks count "up" as positive. Flight sticks usually report "forward" as negative, so use **Invert** on Y axes if needed.
-- Up to 4 virtual pads. A pad is plugged in only while it has mappings and output is on.
+- Up to 4 virtual pads. Click **+** next to the tabs for the next one. It keeps its tab once it has a mapping; if you leave it empty, it disappears again. **+** shows up once every pad has mappings.
+- A pad is plugged in only while it has mappings and output is on.
 
 ### Import and export
 - **Export...** (at the bottom) saves the configuration as the editor shows it, including unsaved changes, to a `.json` file of your choice. Use it as a backup, or to try different setups.

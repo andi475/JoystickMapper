@@ -71,11 +71,13 @@ BAR_BG = (8, 8, 9)
 TICK = (78, 78, 83)
 GOOD = (124, 204, 120)
 BAR_GOOD = (128, 180, 126)      # output bars while sent: a calmer green than the status text
+OUT_ON = (164, 228, 161)        # pressed output buttons / POV directions: the bars' green, brighter
+OUT_ON_IDLE = (150, 150, 155)   # ... pressed, but that output isn't being sent (off, disabled, in use)
 WARN = (236, 92, 80)
 MIN_W, MIN_H = 1140, 640  # smallest window: below that the columns would not fit
 COL_GAP = 48  # between the output overview and the details: the focus shape's joint runs here
-FOCUS_BG = (40, 41, 46)
-FOCUS_EDGE = (86, 87, 94)  # its outline: subtle  # the shape joining the clicked overview row and its details
+FOCUS_BG = (29, 29, 33)    # the shape joining the clicked overview row and its details: dark, subtle
+FOCUS_EDGE = (56, 56, 62)  # its outline
 HOVER = (14, 14, 16)  # added to an element under the mouse
 SELECT_EDGE = (58, 92, 140)  # subtle blue border around the selected input in the details
 ADD_TINT = (40, 40, 44)         # rows the selected input can be added to
@@ -349,25 +351,6 @@ class App:
             label = f"hat {i + 1} {HAT_ARROWS[src['dir']]}"
         return f"{src['dev']} - {label}"
 
-    def mapped_to(self):
-        """input key -> list of 'v1 X' / 'xb1 LT' style labels."""
-        out = {}
-        for kind, tid, o in all_outputs(self.cfg):
-            p = f"v{tid}" if kind == "vjoy" else f"xb{tid}"
-            for a, srcs in o["axes"].items():
-                lab = AXIS_LABELS[a] if kind == "vjoy" else XBOX_AXIS_LABELS[a]
-                for s in srcs:
-                    half = {"pos": "+", "neg": "-"}.get(s.get("out_half"), "")
-                    out.setdefault(input_key(s), []).append(f"{p} {lab}{half}")
-            for n, srcs in o["buttons"].items():
-                for s in srcs:
-                    out.setdefault(input_key(s), []).append(f"{p} B{n}" if kind == "vjoy" else f"{p} {n}")
-            for k, srcs in o["povs"].items():
-                n, _, d = k.partition("-")
-                for s in srcs:
-                    out.setdefault(input_key(s), []).append(f"{p} POV{n}{HAT_ARROWS.get(d, '')}")
-        return out
-
     def target_name(self):
         return f"vJoy {self.vid}" if self.kind == "vjoy" else f"Xbox {self.vid}"
 
@@ -433,6 +416,13 @@ class App:
                 if any(input_key(x) == input_key(src) for x in srcs):
                     return (section, k)
         return None
+
+    def toggle_select(self, src):
+        """Click on an input: selects it; a second click on the selected one unselects it."""
+        if self.selected is not None and input_key(self.selected) == input_key(src):
+            self.selected = None
+        else:
+            self.select(src)
 
     def select(self, src):
         self.selected = src
@@ -963,7 +953,12 @@ class App:
         area = pygame.Rect(0, top, lw, H - top)
         s.set_clip(area)
         y = top + 4 - self.scroll["l"]
-        mapped = self.mapped_to()
+        here = {}  # input key -> how many outputs of the current tab it feeds
+        cur = self.cfg.get(self.kind, {}).get(str(self.vid), {})
+        for sec in ("axes", "buttons", "povs"):
+            for srcs in cur.get(sec, {}).values():
+                for x in srcs:
+                    here[input_key(x)] = here.get(input_key(x), 0) + 1
         sel = input_key(self.selected) if self.selected else None
 
         for dev in self.inputs.ordered():
@@ -1003,9 +998,9 @@ class App:
                 bar = pygame.Rect(row.x + 96, row.y + 8, row.w - 96 - 100, row.h - 16)
                 draw_bar(s, bar, v, BAR_IN_HOT if glow > 0 else BAR_IN)  # input bars stay white, also when selected
                 self.text(f"{v:+.2f}", (bar.right + 10, row.y + 4), self.small, DIM)
-                if key in mapped:  # number of outputs it feeds, like the overview's input count
-                    self.text(f"×{len(mapped[key])}", (bar.right + 62, row.y + 4), self.small, DIM)
-                self.click_area(row, lambda s_=src: self.select(s_), area)
+                if key in here:  # number of outputs it feeds on this tab, like the overview's input count
+                    self.text(f"×{here[key]}", (bar.right + 62, row.y + 4), self.small, DIM)
+                self.click_area(row, lambda s_=src: self.toggle_select(s_), area)
                 r = row.clip(area)
                 if r.w > 0 and r.h > 0:
                     self.rhits.append((r, lambda pos, s_=src: self.open_axis_menu(s_, pos)))
@@ -1033,7 +1028,7 @@ class App:
                     bg = hot
                 elif is_sel:
                     bg = blend(SELECT_BTN, (52, 92, 146), max(0.0, 1 - age / GLOW))
-                elif key in mapped:
+                elif key in here:  # mapped on the current tab
                     bg = blend(MAPPED_BG, HOT_BG, max(0.0, 1 - age / GLOW))
                 else:
                     bg = blend(ROW, HOT_BG, max(0.0, 1 - age / GLOW))
@@ -1045,7 +1040,7 @@ class App:
                     add_glow(s, rect, SELECT, 0.4)
                 surf = self.rendered(self.small, label, BG if active else (HOT if is_sel else TEXT))
                 s.blit(surf, surf.get_rect(center=rect.center))
-                self.click_area(rect, lambda s_=src: self.select(s_), area)
+                self.click_area(rect, lambda s_=src: self.toggle_select(s_), area)
                 x += w + 4
             if cells:
                 y += 30
@@ -1089,17 +1084,23 @@ class App:
         # tabs: vJoy devices, then virtual Xbox pads
         ids = self.out.available_ids()
         vjoy_ids = sorted(set(ids) | {int(v) for v in self.cfg["vjoy"]} | ({self.vid} if self.kind == "vjoy" else set()))
-        xbox_ids = sorted({int(v) for v in self.cfg.get("xbox", {})} | {1} |
+        # Xbox 1, every pad with mappings, and the one being edited; "+" adds a pad once all of those are in use
+        xbox_ids = sorted({1} | {p for p in range(1, MAX_XBOX + 1) if self.xbox_configured(p)} |
                           ({self.vid} if self.kind == "xbox" else set()))
-        if len(xbox_ids) < MAX_XBOX:
-            xbox_ids.append(max(xbox_ids) + 1)  # one spare tab to add another pad
-        tabs = [("vjoy", v, f"vJoy {v}", self.out.status(v)[0]) for v in vjoy_ids] + \
+        tabs =[("vjoy", v, f"vJoy {v}", self.out.status(v)[0]) for v in vjoy_ids] + \
                [("xbox", p, f"Xbox {p}", self.xout.status(p)[0]) for p in xbox_ids]
+        if len(xbox_ids) < MAX_XBOX and all(self.xbox_configured(p) for p in xbox_ids):
+            new = min(p for p in range(1, MAX_XBOX + 1) if p not in xbox_ids)
+            tabs.append(("new", new, "+", None))
         tx = x0
         for kind, tid, label, state in tabs:
-            r = pygame.Rect(tx, y, 80, 30)
+            r = pygame.Rect(tx, y, 40 if kind == "new" else 80, 30)
             if r.right > x0 + w - 140:
                 break
+            if kind == "new":  # opens the next free Xbox pad
+                self.button(r, "+", lambda t=tid: self.set_vid(t, "xbox"))
+                tx += 46
+                continue
             off = self.is_disabled(kind, tid)
             active = (kind, tid) == (self.kind, self.vid)
             self.button(r, label, lambda k=kind, t=tid: self.set_vid(t, k), active=active,
@@ -1237,10 +1238,13 @@ class App:
     def button_cell(self, label, on, srcs, focus_key, rect, area, over=False):
         s = self.screen
         has_sel = self.selected is not None and any(input_key(x) == input_key(self.selected) for x in srcs)
-        bg = HOT if on else (WARN if over and srcs else (MAPPED_BG if srcs else CARD))
+        # green like the bars only while this output is really being sent, gray otherwise
+        sending = (self.out if self.kind == "vjoy" else self.xout).status(self.vid)[0] == "ok" and not over
+        on_color = OUT_ON if sending else OUT_ON_IDLE
+        bg = on_color if on else (WARN if over and srcs else (MAPPED_BG if srcs else CARD))
         chamfer(s, bg, rect, border_radius=2)
-        if on:
-            add_glow(s, rect, HOT, 0.45)
+        if on and sending:
+            add_glow(s, rect, OUT_ON, 0.45)
         if has_sel:
             chamfer(s, SELECT, rect, 1, border_radius=2)
             add_glow(s, rect, SELECT, 0.3)
@@ -1662,9 +1666,16 @@ class App:
         self.button(pygame.Rect(box.right - 130, box.bottom - 50, 110, bh), "Apply", self.calib_apply,
                     color=BUTTON_ACTIVE if cal else None)
 
+    def xbox_configured(self, pid):
+        """True if Xbox pad <pid> has at least one mapping."""
+        out = self.cfg.get("xbox", {}).get(str(pid), {})
+        return any(srcs for sec in ("axes", "buttons", "povs") for srcs in out.get(sec, {}).values())
+
     def set_vid(self, vid, kind="vjoy"):
         if (kind, vid) != (self.kind, self.vid):
             self.focus = None
+            if self.kind == "xbox" and self.vid != 1 and not self.xbox_configured(self.vid):
+                self.cfg.get("xbox", {}).pop(str(self.vid), None)  # leaving a new pad unused: it goes away
         self.kind = kind
         self.vid = vid
         self.scroll["m"] = self.scroll["r"] = 0
