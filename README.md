@@ -55,15 +55,29 @@ If you move the folder later, run `install.bat` again so the shortcuts point to 
 The icon turns gray while nothing is being sent. Errors such as "in use by another program" pop up as a notification. Only one copy of Play runs at a time.
 
 ### Mapping
-1. On the left, move or press something on a device. That input lights up. Click it to select it.
-2. On the right, pick a tab: **vJoy 1, vJoy 2, …** or **Xbox 1, …**
-3. Map the selected input:
-   - **Axes and hats:** every output axis, POV hat and the D-pad is a card with a live bar. Click **+ Add** on the one you want.
+The editor has three columns:
 
-The selected input is shown in **blue** everywhere: its row on the left, the **+ Add** / **Map** buttons that would add it, the cards it's already on, and its own mapping rows inside those cards.
-   - **Buttons and hat directions:** choose the target button in the panel at the top.
-4. Adjust each mapped input: **Invert**, **Curve**, **DZ** (deadzone), **In** and **Out**.
+| Column | What it shows |
+|---|---|
+| **Inputs** (left) | every device, axis, button and hat, with live values |
+| **Overview** (middle) | every output of the selected vJoy / Xbox tab in one compact list: axes, hats and a grid of buttons, each with a live bar. `×2` means two inputs feed that output. |
+| **Details** (right) | the selected input, then the output you clicked in the overview, with all its inputs and their settings. The overview row you clicked and everything the details column shows for it sit on one joined, outlined background, so you can see which output is shown. |
+
+1. On the left, move or press something on a device. That input lights up. Click it to select it.
+2. At the top, pick a tab: **vJoy 1, vJoy 2, …** or **Xbox 1, …**
+3. Map the selected input:
+   - **Axes and hats:** click **+ Add** on the row you want in the overview.
+   - **Buttons and hat directions:** choose the target button in the details column and click **Map**. Clicking a button cell in the overview picks that number for you.
+4. The output you added to opens in the details column. Click any row or button cell in the overview to open it there. Adjust each mapped input: **Invert**, **Curve**, **DZ** (deadzone), **In** and **Out**, or **Remove** it.
 5. Click **Save**. Your mapping is stored in `mapper_config.json` in this folder.
+
+The selected input is shown in **blue** everywhere:
+- its row on the left
+- the **+ Add** / **Map** buttons that would add it
+- a blue marker on the overview rows it's already on
+- its own mapping rows in the details column
+
+Clicking an input that's already mapped opens the first output it's on.
 
 Output bars are **green** while that output is actually being sent and **gray** otherwise.
 

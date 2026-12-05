@@ -66,6 +66,11 @@ BAR_BG = (8, 8, 9)
 TICK = (78, 78, 83)
 GOOD = (124, 204, 120)
 WARN = (236, 92, 80)
+COL_GAP = 48  # between the output overview and the details: the focus shape's joint runs here
+FOCUS_BG = (40, 41, 46)
+FOCUS_EDGE = (86, 87, 94)  # its outline: subtle  # the shape joining the clicked overview row and its details
+HOVER = (14, 14, 16)  # added to an element under the mouse
+SELECT_EDGE = (58, 92, 140)  # subtle blue border around the selected input in the details
 ADD_TINT = (40, 40, 44)         # rows the selected input can be added to
 SELECT = (104, 156, 224)        # blue: the input you clicked, and everything on the right that belongs to it
 SELECT_BG = (24, 44, 71)        # #182c47 - behind its mappings on the right
@@ -223,7 +228,7 @@ class App:
         icon = load_window_icon()
         if icon is not None:
             pygame.display.set_icon(icon)  # title bar + taskbar
-        self.screen = pygame.display.set_mode((1400, 880), pygame.RESIZABLE)
+        self.screen = pygame.display.set_mode((1480, 900), pygame.RESIZABLE)
         pygame.display.set_caption("Joystick Mapper")
         # Segoe UI (Windows' own UI font) for readability, Semibold for headings
         self.font = load_font(("segoeui.ttf",), 16)
@@ -252,8 +257,9 @@ class App:
         self.btn_target = 1
         self.track = {}
         self.last_key = None
-        self.scroll = {"l": 0, "r": 0}
-        self.max_scroll = {"l": 0, "r": 0}
+        self.scroll = {"l": 0, "m": 0, "r": 0}      # inputs, output overview, output details
+        self.max_scroll = {"l": 0, "m": 0, "r": 0}
+        self.focus = None  # output shown in the details column: (section, key), e.g. ("axes", "x")
         self.hits = []
         self.rhits = []      # right-click targets (axis rows -> context menu)
         self.menu = None     # open context menu: {"pos": (x, y), "items": [(label, fn, enabled)]}
@@ -268,7 +274,7 @@ class App:
         return self.screen.get_size()
 
     def left_w(self):
-        return max(520, int(self.size()[0] * 0.52))
+        return max(440, int(self.size()[0] * 0.36))
 
     def dev_name(self, dev_id):
         return dev_id
@@ -350,8 +356,33 @@ class App:
         return t[1]
 
     # ------------------------------------------------------------ actions
+    def set_focus(self, key):
+        self.focus = key
+        self.scroll["r"] = 0
+        if key and key[0] == "buttons" and self.kind == "vjoy":
+            self.btn_target = int(key[1])
+
+    def first_output_with(self, src):
+        """The first output on the current tab that the input is mapped to, as a focus key (or None)."""
+        if str(self.vid) not in self.cfg.get(self.kind, {}):
+            return None
+        out = self.target_out()
+        order = VJOY_AXES if self.kind == "vjoy" else XBOX_AXES
+        for a in order:
+            if any(input_key(x) == input_key(src) for x in out["axes"].get(a, [])):
+                return ("axes", a)
+        for section in ("povs", "buttons"):
+            for k, srcs in out[section].items():
+                if any(input_key(x) == input_key(src) for x in srcs):
+                    return (section, k)
+        return None
+
     def select(self, src):
         self.selected = src
+        found = self.first_output_with(src)
+        if found:
+            self.focus = found
+            self.scroll["r"] = 0
         if src["kind"] in ("button", "hatdir") and self.kind == "vjoy":
             self.btn_target = self.next_free_button(self.vid)
 
@@ -365,6 +396,7 @@ class App:
         if self.kind == "xbox" and axis in XBOX_TRIGGERS:
             src["range"] = "full"
         srcs.append(src)
+        self.focus = ("axes", axis)
         label = AXIS_LABELS[axis] if self.kind == "vjoy" else XBOX_AXIS_LABELS[axis]
         self.changed(f"{self.describe(s)} -> {self.target_name()} {label}")
 
@@ -378,6 +410,7 @@ class App:
             self.status = "Already mapped there"
             return
         srcs.append(src)
+        self.focus = ("buttons", name)
         self.changed(f"{self.describe(src)} -> {self.target_name()} {name}")
 
     def add_dpad(self):
@@ -388,6 +421,7 @@ class App:
             self.status = "Already mapped there"
             return
         srcs.append(src)
+        self.focus = ("povs", "dpad")
         self.changed(f"{self.describe(src)} -> {self.target_name()} D-pad")
 
     def cycle_out_half(self, src):
@@ -418,6 +452,7 @@ class App:
             self.status = "Already mapped there"
             return
         srcs.append(src)
+        self.focus = ("buttons", str(self.btn_target))
         self.changed(f"{self.describe(src)} -> vJoy {self.vid} button {self.btn_target}")
         self.btn_target = self.next_free_button(self.vid, self.btn_target)
 
@@ -429,6 +464,7 @@ class App:
             self.status = "Already mapped there"
             return
         srcs.append(src)
+        self.focus = ("povs", str(n))
         self.changed(f"{self.describe(src)} -> vJoy {self.vid} POV {n}")
 
     def map_all_buttons(self, dev):
@@ -747,14 +783,15 @@ class App:
         return self.selected is not None and input_key(src) == input_key(self.selected)
 
     def source_label(self, src, rect, prefix, tx, max_w, dy=4):
-        """Name of one mapped input on the right; teal and highlighted if it is the selected input."""
-        color = TEXT
-        if self.is_selected(src):
-            chamfer(self.screen, SELECT_BG, rect, border_radius=3)
-            pygame.draw.rect(self.screen, SELECT, pygame.Rect(rect.x, rect.y + 3, 3, rect.h - 6))
-            add_glow(self.screen, rect, SELECT, 0.10)
-            color = SELECT
+        """Name of one mapped input on the right; blue if it is the selected input."""
+        color = SELECT if self.is_selected(src) else TEXT
         self.text(prefix + self.describe(src), (tx, rect.y + dy), self.small, color, max_w=max_w)
+
+    def select_frame(self, src, rect):
+        """Subtle blue border around one mapped input (its name and its buttons) if it is the selected input."""
+        if self.is_selected(src):
+            chamfer(self.screen, SELECT_EDGE, rect, 1, border_radius=4)
+            add_glow(self.screen, rect, SELECT, 0.08)
 
     def section(self, title, x0, w, y):
         """Section heading: orange caps with a thin rule to the right edge."""
@@ -775,12 +812,30 @@ class App:
         if enabled:
             r = rect.clip(clip) if clip else rect
             if r.w > 0 and r.h > 0:
+                self.hover(rect, r)
                 self.hits.append((r, on_click))
 
     def click_area(self, rect, fn, clip):
         r = rect.clip(clip)
         if r.w > 0 and r.h > 0:
+            self.hover(rect, r)
             self.hits.append((r, fn))
+
+    def mouse_pos(self):
+        return getattr(self, "mouse_override", None) or pygame.mouse.get_pos()
+
+    def hover(self, rect, visible):
+        """Subtle hover: lightens a clickable element under the mouse (not while a menu / dialog is open)."""
+        if self.menu or self.calib or not visible.collidepoint(self.mouse_pos()):
+            return
+        self._hovering = True
+        light = pygame.Surface(rect.size)
+        light.fill((0, 0, 0))
+        chamfer(light, HOVER, pygame.Rect(0, 0, rect.w, rect.h), border_radius=3)
+        clip = self.screen.get_clip()
+        self.screen.set_clip(visible)
+        self.screen.blit(light, rect.topleft, special_flags=pygame.BLEND_RGB_ADD)
+        self.screen.set_clip(clip)
 
     # ------------------------------------------------------------ left: inputs
     def draw_inputs(self, now):
@@ -815,15 +870,19 @@ class App:
                 age = now - self.touch(key, v, now)
                 glow = max(0.0, 1 - age / GLOW)
                 row = pygame.Rect(10, y, lw - 20, ROW_H - 3)
-                chamfer(s, blend(ROW, HOT_BG, glow), row, border_radius=3)
-                if key == sel:
-                    brackets(s, SELECT, row.inflate(4, 2))
-                    add_glow(s, row, SELECT, 0.16)
-                self.text(dev.axis_label(i), (row.x + 10, row.y + 4), self.small, max_w=56)
+                is_sel = key == sel  # the selected input stays blue, also while it moves
+                if is_sel:  # blue fill, outline and stripe: clearly the one being mapped
+                    chamfer(s, blend(SELECT_BG, SELECT_BTN, glow), row, border_radius=3)
+                    chamfer(s, SELECT, row, 1, border_radius=3)
+                    pygame.draw.rect(s, SELECT, pygame.Rect(row.x + 1, row.y + 4, 4, row.h - 8))
+                    add_glow(s, row, SELECT, 0.35)
+                else:
+                    chamfer(s, blend(ROW, HOT_BG, glow), row, border_radius=3)
+                self.text(dev.axis_label(i), (row.x + 10, row.y + 4), self.small, HOT if is_sel else TEXT, max_w=56)
                 if self.inputs.calibration(dev.id, i):
                     self.text("cal", (row.x + 66, row.y + 4), self.small, ACCENT)
                 bar = pygame.Rect(row.x + 96, row.y + 8, row.w - 330, row.h - 16)
-                draw_bar(s, bar, v, HOT if glow > 0 else (SELECT if key == sel else ACCENT))
+                draw_bar(s, bar, v, SELECT if is_sel else (HOT if glow > 0 else ACCENT))
                 self.text(f"{v:+.2f}", (bar.right + 10, row.y + 4), self.small, DIM)
                 if key in mapped:
                     self.text(", ".join(mapped[key]), (bar.right + 62, row.y + 4), self.small, TEXT,
@@ -855,19 +914,23 @@ class App:
                     active = bool(self.inputs.read(src))
                 age = now - self.touch(key, active, now)
                 rect = pygame.Rect(x, y, w, 26)
+                is_sel = key == sel  # the selected input stays blue, also while pressed
+                hot = SELECT if is_sel else HOT
                 if active:
-                    bg = HOT
+                    bg = hot
+                elif is_sel:
+                    bg = blend(SELECT_BTN, (52, 92, 146), max(0.0, 1 - age / GLOW))
                 elif key in mapped:
                     bg = blend(MAPPED_BG, HOT_BG, max(0.0, 1 - age / GLOW))
                 else:
                     bg = blend(ROW, HOT_BG, max(0.0, 1 - age / GLOW))
                 chamfer(s, bg, rect, border_radius=3)
                 if active:
-                    add_glow(s, rect, HOT, 0.45)
-                if key == sel:
-                    brackets(s, SELECT, rect.inflate(4, 4), n=6)
-                    add_glow(s, rect, SELECT, 0.25)
-                surf = self.rendered(self.small, label, BG if active else TEXT)
+                    add_glow(s, rect, hot, 0.45)
+                if is_sel:
+                    chamfer(s, SELECT, rect, 1, border_radius=3)
+                    add_glow(s, rect, SELECT, 0.4)
+                surf = self.rendered(self.small, label, BG if active else (HOT if is_sel else TEXT))
                 s.blit(surf, surf.get_rect(center=rect.center))
                 self.click_area(rect, lambda s_=src: self.select(s_), area)
                 x += w + 4
@@ -894,11 +957,21 @@ class App:
         pygame.draw.line(s, CARD_EDGE, (lw - 1, 0), (lw - 1, H))  # divider between inputs and outputs
 
     # ------------------------------------------------------------ right: vJoy
+    # ------------------------------------------------------------ right side: overview + details columns
+    def columns(self):
+        """(mid_x, mid_w, right_x, right_w): the output overview and the details of the focused output."""
+        W = self.size()[0]
+        lw = self.left_w()
+        mid_x = lw + 14
+        mid_w = max(300, int(W * 0.249))
+        right_x = mid_x + mid_w + COL_GAP
+        return mid_x, mid_w, right_x, max(320, W - right_x - 14)
+
     def draw_outputs(self, now):
         s = self.screen
         W, H = self.size()
-        x0 = self.left_w() + 16
-        w = W - x0 - 16
+        mid_x, mid_w, right_x, right_w = self.columns()
+        x0, w = mid_x, right_x + right_w - mid_x  # the whole right side
         y = 10
 
         # tabs: vJoy devices, then virtual Xbox pads
@@ -934,129 +1007,339 @@ class App:
                     color=(92, 42, 38) if off else None)
         if self.kind == "xbox":
             state, msg = self.xout.status(self.vid)
-            self.text(f"Xbox {self.vid} (XInput): {msg}   |   2 sticks, 2 triggers, 10 buttons, D-pad", (x0, y),
-                      self.small, {"ok": GOOD, "error": WARN}.get(state, DIM), max_w=w - 180)
-            self.draw_xbox_body(now, x0, w, y + 28)
+            desc = "2 sticks, 2 triggers, 10 buttons, D-pad"
+            label = f"Xbox {self.vid} (XInput)"
+        else:
+            info = self.vinfo()
+            state, msg = self.out.status(self.vid)
+            desc = f"{len(info['axes'])} axes, {info['buttons']} buttons, {info['povs']} POV hats" if info \
+                else "not enabled in Configure vJoy"
+            label = f"vJoy {self.vid}"
+        self.text(f"{label}: {msg}   |   {desc}", (x0, y), self.small, {"ok": GOOD, "error": WARN}.get(state, DIM),
+                  max_w=w - 180)
+        y += 30
+        pygame.draw.line(s, CARD_LINE, (right_x - COL_GAP // 2, y), (right_x - COL_GAP // 2, H - 64))  # divider
+
+        if getattr(self, "_link_poly", None):
+            pygame.draw.polygon(s, FOCUS_BG, self._link_poly)
+        self._focus_rect = self._details_box = None
+        if self.kind == "xbox":
+            self.draw_xbox_overview(mid_x, mid_w, y)
+        else:
+            self.draw_vjoy_overview(mid_x, mid_w, y)
+        self.draw_details(right_x, right_w, y)
+        self.draw_focus_link(mid_x + mid_w)
+        self.draw_bottom(x0, w)
+
+    def draw_focus_link(self, mid_r):
+        """One background around the output clicked in the overview and everything the details column shows
+        for it, joined in the gap between the columns - shows that the right column belongs to that row."""
+        r, box, area = self._focus_rect, self._details_box, getattr(self, "_overview_area", None)
+        if r is None or box is None or area is None:
+            self._link_changed = getattr(self, "_link_poly", None) is not None
+            self._link_poly = None
             return
-        info = self.vinfo()
-        state, msg = self.out.status(self.vid)
-        if info:
-            desc = f"{len(info['axes'])} axes, {info['buttons']} buttons, {info['povs']} POV hats"
-        else:
-            desc = "not enabled in Configure vJoy"
-        self.text(f"vJoy {self.vid}: {msg}   |   {desc}", (x0, y), self.small,
-                  {"ok": GOOD, "error": WARN}.get(state, DIM), max_w=w - 180)
-        self.draw_vjoy_body(now, x0, w, y + 28)
-
-    def draw_vjoy_body(self, now, x0, w, y):
         s = self.screen
-        W, H = self.size()
-        info = self.vinfo()
-
-        # selected input
-        sel_h = 96 if self.selected and self.selected["kind"] in ("button", "hatdir") else 60
-        chamfer(s, PANEL, (x0 - 6, y - 4, w + 12, sel_h), border_radius=6)
-        if self.selected is None:
-            self.text("Select an input on the left.", (x0 + 4, y + 4), self.font, DIM)
+        r = r.clamp(area.inflate(0, -2))  # row scrolled away: the shape sticks to the edge of the column
+        bt, bb, right = box
+        x0, y0, y1 = r.x, r.top, r.bottom
+        L, N = mid_r + 14, mid_r + COL_GAP - 12  # the joint: left edge of the details part, right edge of the neck
+        if y0 < bt:  # row above the details: a neck in the gap joins them
+            pts = [(x0, y0), (N, y0), (N, bt), (right, bt)]
         else:
-            sel = self.selected
-            self.text("Selected:  " + self.describe(sel), (x0 + 4, y + 2), self.font, SELECT, max_w=w - 8)
-            yy = y + 30
-            if sel["kind"] == "axis":
-                self.text("Click  + Add  next to an output axis below (inputs on one axis are added together).",
-                          (x0 + 4, yy), self.small, DIM, max_w=w)
-            elif sel["kind"] == "hat":
-                self.text("Click  + Add  next to a POV hat below.", (x0 + 4, yy), self.small, DIM, max_w=w)
-            elif sel["kind"] in ("button", "hatdir"):
-                self.text(f"Map to vJoy {self.vid} button:", (x0 + 4, yy + 26), self.small, DIM)
-                bx = x0 + 180
-                self.button(pygame.Rect(bx, yy + 22, 30, 28), "-",
-                            lambda: setattr(self, "btn_target", max(1, self.btn_target - 1)))
-                limit = info["buttons"] if info else 128
-                over = self.btn_target > limit
-                self.text(str(self.btn_target), (bx + 44, yy + 26), self.font, WARN if over else TEXT)
-                self.button(pygame.Rect(bx + 80, yy + 22, 30, 28), "+",
-                            lambda: setattr(self, "btn_target", self.btn_target + 1))
-                self.button(pygame.Rect(bx + 120, yy + 22, 90, 28), "Map", self.add_button, enabled=not over,
-                            color=None if over else SELECT_BTN)
-                used = self.btn_target in self.used_buttons(self.vid)
-                note = f"vJoy {self.vid} has only {limit} buttons" if over else \
-                    ("already used - both will press it" if used else "free")
-                self.text(note, (bx + 222, yy + 26), self.small, WARN if (over or used) else DIM)
-        y += sel_h + 8
+            pts = [(x0, y0), (L, y0), (L, bt), (right, bt)]
+        if y1 > bb:  # row below the details
+            pts += [(right, bb), (N, bb), (N, y1), (x0, y1)]
+        else:
+            pts += [(right, bb), (L, bb), (L, y1), (x0, y1)]
+        clean = self.bevel(pts)
+        # the background is drawn before the columns, from this: a change needs one more frame
+        self._link_changed = clean != getattr(self, "_link_poly", None)
+        self._link_poly = clean
+        pygame.draw.lines(s, FOCUS_EDGE, True, clean, 1)
 
-        # mapping list
-        bottom = H - 64
-        area = pygame.Rect(x0 - 6, y, w + 12, bottom - y - 6)
-        s.set_clip(area)
-        yy = y - self.scroll["r"]
-        out = vjoy_out(self.cfg, self.vid) if str(self.vid) in self.cfg["vjoy"] else \
-            {"axes": {}, "buttons": {}, "povs": {}}
+    @staticmethod
+    def bevel(pts, outer=6, inner=14):
+        """Cuts the corners of a right-angled polygon: outer corners a little (like the rest of the UI),
+        inner corners more, so the joints flare out smoothly."""
+        pts = [p for i, p in enumerate(pts) if p != pts[i - 1]]
+        n = len(pts)
+        # drop points in the middle of a straight edge
+        pts = [p for i, p in enumerate(pts)
+               if not ((pts[i - 1][0] == p[0] == pts[(i + 1) % n][0]) or (pts[i - 1][1] == p[1] == pts[(i + 1) % n][1]))]
+        n = len(pts)
+        area = sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n))
+        out = []
+        for i, (x, y) in enumerate(pts):
+            (px, py), (nx, ny) = pts[i - 1], pts[(i + 1) % n]
+            cross = (x - px) * (ny - y) - (y - py) * (nx - x)
+            want = outer if (cross > 0) == (area > 0) else inner
+            for qx, qy in ((px, py), (nx, ny)):
+                d = max(abs(qx - x), abs(qy - y)) or 1
+                c = min(want, d // 2)
+                out.append((x + (qx - x) * c // d, y + (qy - y) * c // d))
+        return [p for i, p in enumerate(out) if p != out[i - 1]]
+
+    # ---- middle column: every output of the current tab, one compact row each
+    def overview_area(self, x0, w, y):
+        H = self.size()[1]
+        self._overview_area = pygame.Rect(x0 - 6, y, w + 12, H - 64 - y - 6)
+        return self._overview_area
+
+    def overview_row(self, label, v, srcs, accepts, add_fn, focus_key, x0, w, yy, area, trigger=False, pov=False,
+                     missing=False):
+        s = self.screen
+        sel = self.selected
+        ok = sel is not None and sel["kind"] in accepts and not missing
+        has_sel = sel is not None and any(input_key(x) == input_key(sel) for x in srcs)
+        focused = self.focus == focus_key
+        row = pygame.Rect(x0, yy, w, 26)
+        if not focused:  # the focused row sits on the focus shape
+            chamfer(s, ROW if srcs else CARD, row, border_radius=3)
+        if has_sel:
+            pygame.draw.rect(s, SELECT, pygame.Rect(row.x, row.y + 4, 3, row.h - 8))
+            add_glow(s, pygame.Rect(row.x, row.y, 3, row.h), SELECT, 0.5)
+        if focused:
+            self._focus_rect = row.inflate(8, 4)
+        self.click_area(row, lambda k=focus_key: self.set_focus(k), area)
+        self.text(label, (x0 + 10, yy + 3), self.small, WARN if missing else (TEXT if srcs else DIM), max_w=48)
+        add_w = 58
+        bar = pygame.Rect(x0 + 60, yy + 8, w - 60 - add_w - 36, 10)
+        if pov:
+            self.text("centered" if v < 0 else f"{v / 100:.0f}°", (bar.x, yy + 4), self.small,
+                      HOT if v >= 0 else DIM)
+        else:
+            sending = (self.out if self.kind == "vjoy" else self.xout).status(self.vid)[0] == "ok"
+            color = GOOD if (sending and srcs and not missing) else BAR_GRAY
+            (draw_bar01 if trigger else draw_bar)(s, bar, v, color)
+        if srcs:
+            self.text(f"\u00d7{len(srcs)}", (bar.right + 8, yy + 4), self.small, DIM)  # number of inputs
+        if ok and not has_sel:
+            self.button(pygame.Rect(row.right - add_w - 2, yy + 2, add_w, 22), "+ Add",
+                        lambda f=add_fn, k=focus_key: (f(), self.set_focus(k)), clip=area, color=SELECT_BTN)
+        elif missing:
+            self.text("n/a", (row.right - 40, yy + 4), self.small, WARN)
+        return yy + 30
+
+    def button_cell(self, label, on, srcs, focus_key, rect, area, over=False):
+        s = self.screen
+        has_sel = self.selected is not None and any(input_key(x) == input_key(self.selected) for x in srcs)
+        bg = HOT if on else (WARN if over and srcs else (MAPPED_BG if srcs else CARD))
+        chamfer(s, bg, rect, border_radius=2)
+        if on:
+            add_glow(s, rect, HOT, 0.45)
+        if has_sel:
+            chamfer(s, SELECT, rect, 1, border_radius=2)
+            add_glow(s, rect, SELECT, 0.3)
+        if self.focus == focus_key:
+            chamfer(s, ACCENT, rect, 1, border_radius=2)
+            self._focus_rect = rect.inflate(4, 4)
+        lab = self.rendered(self.small, label, BG if on else (TEXT if srcs else DIM))
+        s.blit(lab, lab.get_rect(center=rect.center))
+        self.click_area(rect, lambda k=focus_key: self.set_focus(k), area)
+
+    def overview_heading(self, title, x0, w, yy):
+        self.section(title, x0, w, yy)
+        return yy + 32
+
+    def finish_scroll(self, key, yy, area):
+        self.max_scroll[key] = max(0, yy + self.scroll[key] - area.bottom + 10)
+        self.scroll[key] = min(self.scroll[key], self.max_scroll[key])
+        self.screen.set_clip(None)
+
+    def draw_vjoy_overview(self, x0, w, y):
+        info = self.vinfo()
+        area = self.overview_area(x0, w, y)
+        self.screen.set_clip(area)
+        yy = y + 4 - self.scroll["m"]
+        out = self.cfg["vjoy"].get(str(self.vid), {"axes": {}, "buttons": {}, "povs": {}})
         live = self.outputs.get(self.vid, {"axes": {}, "buttons": {}, "povs": {}})
 
-        def heading(t, yy):
-            self.section(t, x0, w, yy)
-            return yy + 38
-
-        yy = heading(f"Axes on vJoy {self.vid}", yy)
-        shown = [a for a in VJOY_AXES if info is None or a in info["axes"] or out["axes"].get(a)]
-        for a in shown:
-            srcs = out["axes"].get(a, [])
-            missing = info is not None and a not in info["axes"]
-            cx, cw = self.output_card(x0, w, yy, len(srcs), 58, srcs, area)
-            yy = self.output_row(AXIS_LABELS[a], live["axes"].get(a, 0.0), srcs, "axis",
-                                 lambda a=a: self.add_axis(a), cx, cw, yy, area, missing=missing)
-            for i, src in enumerate(srcs):
-                self.card_separator(cx, cw, yy)
-                yy = self.axis_source_rows(src, cx, cw, yy, area, lambda a=a, i=i: self.remove("axes", a, i))
-            yy += 14
-
-        yy = heading("POV hats", yy + 6)
+        yy = self.overview_heading("Axes", x0, w, yy)
+        for a in [a for a in VJOY_AXES if info is None or a in info["axes"] or out["axes"].get(a)]:
+            yy = self.overview_row(AXIS_LABELS[a], live["axes"].get(a, 0.0), out["axes"].get(a, []), ("axis",),
+                                   lambda a=a: self.add_axis(a), ("axes", a), x0, w, yy, area,
+                                   missing=info is not None and a not in info["axes"])
         n_povs = info["povs"] if info else 4
         pov_ids = sorted(set(range(1, n_povs + 1)) | {int(k) for k, v in out["povs"].items() if v})
-        if not pov_ids:
-            self.text("this vJoy has no POV hats - map hat directions to buttons instead", (x0, yy),
-                      self.small, DIM, max_w=w)
-            yy += 24
+        if pov_ids:
+            yy = self.overview_heading("POV hats", x0, w, yy + 8)
         for n in pov_ids:
-            srcs = out["povs"].get(str(n), [])
-            val = live["povs"].get(n, -1)
-            cx, cw = self.output_card(x0, w, yy, len(srcs), 28, srcs, area)
-            yy = self.output_row(f"POV {n}", val, srcs, "hat", lambda n=n: self.add_pov(n), cx, cw, yy, area,
-                                 pov=True, missing=n > n_povs)
+            yy = self.overview_row(f"POV {n}", live["povs"].get(n, -1), out["povs"].get(str(n), []), ("hat",),
+                                   lambda n=n: self.add_pov(n), ("povs", str(n)), x0, w, yy, area, pov=True,
+                                   missing=n > n_povs)
+
+        yy = self.overview_heading("Buttons", x0, w, yy + 8)
+        limit = info["buttons"] if info else 32
+        used = [int(k) for k, v in out["buttons"].items() if v]
+        cw, ch, gap = 38, 24, 4
+        per_row = max(1, (w + gap) // (cw + gap))
+        for k, n in enumerate(range(1, max([limit] + used) + 1)):
+            r = pygame.Rect(x0 + (k % per_row) * (cw + gap), yy + (k // per_row) * (ch + gap), cw, ch)
+            self.button_cell(str(n), live["buttons"].get(n, False), out["buttons"].get(str(n), []),
+                             ("buttons", str(n)), r, area, over=n > limit)
+        yy = r.bottom + 10
+        self.finish_scroll("m", yy, area)
+
+    def draw_xbox_overview(self, x0, w, y):
+        area = self.overview_area(x0, w, y)
+        self.screen.set_clip(area)
+        yy = y + 4 - self.scroll["m"]
+        out = self.cfg.get("xbox", {}).get(str(self.vid), {"axes": {}, "buttons": {}, "povs": {}})
+        live = self.xbox_outputs.get(self.vid, {"axes": {}, "buttons": {}})
+
+        yy = self.overview_heading("Sticks and triggers", x0, w, yy)
+        for a in XBOX_AXES:
+            yy = self.overview_row(XBOX_AXIS_LABELS[a], live["axes"].get(a, 0.0), out["axes"].get(a, []), ("axis",),
+                                   lambda a=a: self.add_axis(a), ("axes", a), x0, w, yy, area,
+                                   trigger=a in XBOX_TRIGGERS)
+        yy = self.overview_heading("D-pad", x0, w, yy + 8)
+        yy = self.overview_row("D-pad", self.xbox_dpad_value(live), out["povs"].get("dpad", []), ("hat",),
+                               self.add_dpad, ("povs", "dpad"), x0, w, yy, area, pov=True)
+        yy = self.overview_heading("Buttons", x0, w, yy + 8)
+        cw, ch, gap = 56, 24, 4
+        per_row = max(1, (w + gap) // (cw + gap))
+        for k, b in enumerate(XBOX_BUTTONS):
+            r = pygame.Rect(x0 + (k % per_row) * (cw + gap), yy + (k // per_row) * (ch + gap), cw, ch)
+            self.button_cell(b, live["buttons"].get(b, False), out["buttons"].get(b, []), ("buttons", b), r, area)
+        self.finish_scroll("m", r.bottom + 10, area)
+
+    @staticmethod
+    def xbox_dpad_value(live):
+        b = live["buttons"]
+        dx = (1 if b.get("RIGHT") else 0) - (1 if b.get("LEFT") else 0)
+        dy = (1 if b.get("UP") else 0) - (1 if b.get("DOWN") else 0)
+        return core.hat_to_pov(dx, dy)
+
+    # ---- right column: the selected input, then everything about the focused output
+    def draw_selected_panel(self, x0, w, y):
+        s = self.screen
+        sel = self.selected
+        info = self.vinfo()
+        name = self.target_name()
+        per_row = max(1, (w + 6) // 58)
+        if sel is not None and sel["kind"] in ("button", "hatdir"):
+            sel_h = 96 if self.kind == "vjoy" else 60 + ((len(XBOX_BUTTONS) + per_row - 1) // per_row) * 34
+        else:
+            sel_h = 60
+        chamfer(s, PANEL, (x0 - 6, y - 4, w + 12, sel_h), border_radius=6)
+        if sel is None:
+            self.text("Select an input on the left.", (x0 + 4, y + 4), self.font, DIM)
+            return y + sel_h + 8
+        self.text("Selected:  " + self.describe(sel), (x0 + 4, y + 2), self.font, SELECT, max_w=w - 8)
+        yy = y + 30
+        if sel["kind"] == "axis":
+            self.text("Click  + Add  at an axis in the middle column.",
+                      (x0 + 4, yy), self.small, DIM, max_w=w)
+        elif sel["kind"] == "hat":
+            self.text("Click  + Add  at a hat in the middle column.", (x0 + 4, yy), self.small, DIM,
+                      max_w=w)
+        elif self.kind == "vjoy":
+            self.text(f"Map to {name} button:", (x0 + 4, yy + 26), self.small, DIM)
+            bx = x0 + 160
+            self.button(pygame.Rect(bx, yy + 22, 30, 28), "-",
+                        lambda: setattr(self, "btn_target", max(1, self.btn_target - 1)))
+            limit = info["buttons"] if info else 128
+            over = self.btn_target > limit
+            self.text(str(self.btn_target), (bx + 40, yy + 26), self.font, WARN if over else TEXT)
+            self.button(pygame.Rect(bx + 74, yy + 22, 30, 28), "+",
+                        lambda: setattr(self, "btn_target", self.btn_target + 1))
+            self.button(pygame.Rect(bx + 112, yy + 22, 70, 28), "Map", self.add_button, enabled=not over,
+                        color=None if over else SELECT_BTN)
+            used = self.btn_target in self.used_buttons(self.vid)
+            note = f"only {limit} buttons" if over else ("already used - both press it" if used else "free")
+            self.text(note, (bx + 192, yy + 26), self.small, WARN if (over or used) else DIM, max_w=x0 + w - bx - 192)
+        else:
+            self.text(f"Map to {name} button:", (x0 + 4, yy), self.small, DIM)
+            bw = (w - (per_row - 1) * 6) // per_row
+            for k, b in enumerate(XBOX_BUTTONS):
+                r = pygame.Rect(x0 + (k % per_row) * (bw + 6), yy + 22 + (k // per_row) * 34, bw, 28)
+                on_it = any(input_key(x) == input_key(sel) for x in self.target_out()["buttons"].get(b, []))
+                self.button(r, b, lambda b=b: self.add_xbox_button(b), active=on_it,
+                            color=None if on_it else SELECT_BTN)
+        return y + sel_h + 8
+
+    def draw_details(self, x0, w, y):
+        s = self.screen
+        H = self.size()[1]
+        y = self.draw_selected_panel(x0, w, y)
+        area = pygame.Rect(x0 - 6, y, w + 12, H - 64 - y - 6)
+        s.set_clip(area)
+        yy = y + 4 - self.scroll["r"]
+        f = self.focus
+        if f is None:
+            self.text("Click an output in the middle column to see and change its inputs.", (x0, yy + 4),
+                      self.small, DIM, max_w=w)
+            self.finish_scroll("r", yy + 30, area)
+            return
+        section, key = f
+        top = yy - 8
+        out = self.target_out() if str(self.vid) in self.cfg.get(self.kind, {}) else \
+            {"axes": {}, "buttons": {}, "povs": {}}
+        srcs = out[section].get(key, [])
+        info = self.vinfo()
+        xbox = self.kind == "xbox"
+        name = self.target_name()
+
+        if section == "axes":
+            label = XBOX_AXIS_LABELS[key] if xbox else AXIS_LABELS[key]
+            trig = xbox and key in XBOX_TRIGGERS
+            live = (self.xbox_outputs if xbox else self.outputs).get(self.vid, {"axes": {}})["axes"].get(key, 0.0)
+            missing = not xbox and info is not None and key not in info["axes"]
+            self.section(f"{name} - {label}" + (" trigger" if trig else " axis"), x0 + 8, w - 8, yy)
+            yy += 38
+            src_h = self.axis_source_height(w - 14, trig)
+            cx, cw = self.output_card(x0, w, yy, len(srcs), src_h, srcs, area)
+            yy = self.output_row(label, live, srcs, "axis", lambda: self.add_axis(key), cx, cw, yy, area,
+                                 trigger=trig, missing=missing)
             for i, src in enumerate(srcs):
-                self.card_separator(cx, cw, yy)
+                yy = self.axis_source_rows(src, cx, cw, yy, area, lambda i=i: self.remove("axes", key, i),
+                                           trigger=trig)
+        elif section == "povs":
+            label = "D-pad" if key == "dpad" else f"POV {key}"
+            if xbox:
+                live = self.xbox_dpad_value(self.xbox_outputs.get(self.vid, {"buttons": {}}))
+                add_fn = self.add_dpad
+            else:
+                live = self.outputs.get(self.vid, {"povs": {}})["povs"].get(int(key), -1)
+                add_fn = lambda: self.add_pov(int(key))
+            self.section(f"{name} - {label}", x0 + 8, w - 8, yy)
+            yy += 38
+            cx, cw = self.output_card(x0, w, yy, len(srcs), 28, srcs, area)
+            yy = self.output_row(label, live, srcs, "hat", add_fn, cx, cw, yy, area, pov=True,
+                                 missing=not xbox and info is not None and int(key) > info["povs"])
+            for i, src in enumerate(srcs):
+                self.select_frame(src, pygame.Rect(cx - 2, yy - 4, cw + 6, 30))
                 self.source_label(src, pygame.Rect(cx + 4, yy - 2, cw - 80, 26), "+ ", cx + 16, cw - 100)
                 self.button(pygame.Rect(cx + cw - 70, yy, 70, 22), "Remove",
-                            lambda k=str(n), i=i: self.remove("povs", k, i), clip=area)
+                            lambda i=i: self.remove("povs", key, i), clip=area)
                 yy += 28
-            yy += 14
-
-        yy = heading("Buttons", yy + 6)
-        buttons = sorted(((int(k), v) for k, v in out["buttons"].items() if v))
-        if not buttons:
-            self.text("none", (x0, yy), self.small, DIM)
-            yy += 24
-        limit = info["buttons"] if info else 128
-        for n, srcs in buttons:
-            on = live["buttons"].get(n, False)
+        else:  # a button
+            label = key if xbox else f"Button {key}"
+            live = (self.xbox_outputs if xbox else self.outputs).get(self.vid, {"buttons": {}})["buttons"]
+            on = live.get(key if xbox else int(key), False)
+            if xbox:
+                add_fn = lambda: self.add_xbox_button(key)
+            else:
+                add_fn = lambda: (setattr(self, "btn_target", int(key)), self.add_button())
+            self.section(f"{name} - {label}", x0 + 8, w - 8, yy)
+            yy += 38
+            cx, cw = self.output_card(x0, w, yy, len(srcs), 28, srcs, area)
+            yy = self.output_row(label, 0.0, srcs, ("button", "hatdir"), add_fn, cx, cw, yy, area, button_on=on,
+                                 missing=not xbox and info is not None and int(key) > info["buttons"])
             for i, src in enumerate(srcs):
-                r = pygame.Rect(x0, yy, 46, 24)
-                chamfer(s, HOT if on else (WARN if n > limit else ROW), r, border_radius=3)
-                if on:
-                    add_glow(s, r, HOT, 0.45)
-                lab = self.rendered(self.small, f"B{n}", BG if on else TEXT)
-                s.blit(lab, lab.get_rect(center=r.center))
-                self.source_label(src, pygame.Rect(x0 + 50, yy, w - 128, 24), "<-  ", x0 + 56, w - 140, dy=3)
-                self.button(pygame.Rect(x0 + w - 70, yy, 70, 24), "Remove",
-                            lambda k=str(n), i=i: self.remove("buttons", k, i), clip=area)
+                self.select_frame(src, pygame.Rect(cx - 2, yy - 4, cw + 6, 30))
+                self.source_label(src, pygame.Rect(cx + 4, yy - 2, cw - 80, 26), "+ ", cx + 16, cw - 100)
+                self.button(pygame.Rect(cx + cw - 70, yy, 70, 22), "Remove",
+                            lambda i=i: self.remove("buttons", key, i), clip=area)
                 yy += 28
-
-        self.max_scroll["r"] = max(0, yy + self.scroll["r"] - area.bottom + 10)
-        self.scroll["r"] = min(self.scroll["r"], self.max_scroll["r"])
-        s.set_clip(None)
-
-        self.draw_bottom(x0, w)
+        if not srcs:
+            self.text("Nothing mapped here yet. Select an input on the left and click + Add.", (x0, yy + 14),
+                      self.small, DIM, max_w=w)
+            yy += 40
+        bt, bb = max(area.top, top), min(area.bottom, yy + 2)
+        self._details_box = (bt, bb, x0 + w + 9) if bb - bt > 20 else None
+        self.finish_scroll("r", yy + 10, area)
 
     def draw_bottom(self, x0, w):
         H = self.size()[1]
@@ -1065,32 +1348,16 @@ class App:
         self.text(self.status, (x0 + 334, H - 44), self.small, HOT if self.dirty else DIM, max_w=w - 334)
 
     def output_card(self, x0, w, yy, n_srcs, src_h, srcs, area):
-        """Draws the box that groups one output with all its inputs. Returns (content x, content w)."""
-        h = 36 + n_srcs * src_h + (2 if n_srcs else 0)
-        r = pygame.Rect(x0 - 6, yy - 6, w + 12, h)
-        if r.colliderect(area):
-            sel = self.selected
-            has_sel = sel is not None and any(input_key(x) == input_key(sel) for x in srcs)
-            # stripe: blue = selected input is on this output, gray = has inputs, dark = empty
-            stripe_color = SELECT if has_sel else (BAR_GRAY if srcs else CARD_EDGE)
-            chamfer(self.screen, CARD, r, border_radius=8)
-            chamfer(self.screen, SELECT if has_sel else CARD_EDGE, r, 1, border_radius=8)
-            c = min(11, r.h // 2)  # the cut corner of the card
-            pygame.draw.rect(self.screen, stripe_color, pygame.Rect(r.x, r.y + c, 4, r.h - c))
-            pygame.draw.line(self.screen, stripe_color, (r.x, r.y + c), (r.x + c, r.y), 3)
-            if has_sel:
-                add_glow(self.screen, pygame.Rect(r.x, r.y, 4, r.h), SELECT, 0.5)
+        """Where the output and its inputs go (the focus shape is their background). Returns (x, w)."""
         return x0 + 8, w - 14
 
-    def card_separator(self, cx, cw, yy):
-        pygame.draw.line(self.screen, CARD_LINE, (cx, yy - 3), (cx + cw, yy - 3))
-
     def output_row(self, label, v, srcs, accepts, add_fn, x0, w, yy, area, trigger=False, pov=False,
-                   missing=False):
-        """One output (axis / POV / D-pad): live preview plus '+ Add' for the selected input."""
+                   missing=False, button_on=None):
+        """One output (axis / POV / D-pad / button): live preview plus '+ Add' for the selected input."""
         s = self.screen
         sel = self.selected
-        ok = sel is not None and sel["kind"] == accepts and not missing
+        accepts = accepts if isinstance(accepts, tuple) else (accepts,)
+        ok = sel is not None and sel["kind"] in accepts and not missing
         has_sel = sel is not None and any(input_key(x) == input_key(sel) for x in srcs)
         already = ok and has_sel
         # green = this output is really being sent right now (output on, device connected, inputs mapped)
@@ -1098,9 +1365,11 @@ class App:
         bar_color = GOOD if (sending and srcs and not missing) else BAR_GRAY
         if ok and not already:  # tint rows the selected input can be added to
             chamfer(s, ADD_TINT, pygame.Rect(x0 - 4, yy - 2, w + 8, 28), border_radius=3)
-        self.text(label, (x0, yy + 2), self.font, WARN if missing else (TEXT if srcs else DIM))
-        bar = pygame.Rect(x0 + 62, yy + 8, w - 62 - 150, 12)
-        if pov:
+        self.text(label, (x0, yy + 2), self.font, WARN if missing else (TEXT if srcs else DIM), max_w=90)
+        bar = pygame.Rect(x0 + 96, yy + 8, w - 96 - 150, 12)
+        if button_on is not None:
+            self.text("pressed" if button_on else "released", (bar.x, yy + 3), self.small, HOT if button_on else DIM)
+        elif pov:
             direction = "centered" if v < 0 else f"pressed {v / 100:.0f}°"
             self.text(direction, (bar.x, yy + 3), self.small, HOT if v >= 0 else DIM)
         else:
@@ -1113,120 +1382,47 @@ class App:
             self.text("not on this vJoy", (x0 + w - 110, yy + 3), self.small, WARN)
         return yy + 30
 
-    def axis_source_rows(self, src, x0, w, yy, area, remove_fn, trigger=False):
-        """Two rows for one input on an axis: its name, then its settings. Returns the new y."""
-        self.source_label(src, pygame.Rect(x0 + 4, yy - 2, w - 80, 26), "+ ", x0 + 16, w - 100)
-        self.button(pygame.Rect(x0 + w - 70, yy, 70, 22), "Remove", remove_fn, clip=area)
-        yy += 26
-        x = x0 + 16
+    def axis_specs(self, src, trigger):
         specs = [
-            (74, "Inverted" if src.get("invert") else "Invert", lambda s_=src: self.toggle_invert(s_),
+            (70, "Inverted" if src.get("invert") else "Invert", lambda s_=src: self.toggle_invert(s_),
              bool(src.get("invert"))),
             (126, "Curve: " + curve_label(src.get("curve")), lambda s_=src: self.cycle_curve(s_), False),
-            (70, f"DZ {int(src.get('deadzone', 0) * 100)}%", lambda s_=src: self.cycle_deadzone(s_), False),
-            (92, IN_RANGE_LABELS.get(src.get("range", "full"), "In: full"), lambda s_=src: self.cycle_range(s_),
+            (64, f"DZ {int(src.get('deadzone', 0) * 100)}%", lambda s_=src: self.cycle_deadzone(s_), False),
+            (86, IN_RANGE_LABELS.get(src.get("range", "full"), "In: full"), lambda s_=src: self.cycle_range(s_),
              src.get("range", "full") != "full"),
         ]
         if not trigger:  # triggers are 0..1 already
-            specs.append((100, OUT_HALF_LABELS.get(src.get("out_half"), "Out: full"),
+            specs.append((94, OUT_HALF_LABELS.get(src.get("out_half"), "Out: full"),
                           lambda s_=src: self.cycle_out_half(s_), src.get("out_half") is not None))
-        for bw, label, fn, active in specs:
+        return specs
+
+    def axis_setting_lines(self, w, trigger):
+        """How many lines the settings buttons need at this width (they wrap in a narrow column)."""
+        x, lines = 16, 1
+        for bw, *_ in self.axis_specs({}, trigger):
+            if x + bw > w and x > 16:
+                x, lines = 16, lines + 1
+            x += bw + 6
+        return lines
+
+    def axis_source_height(self, w, trigger):
+        return 26 + 30 * self.axis_setting_lines(w, trigger) + 2
+
+    def axis_source_rows(self, src, x0, w, yy, area, remove_fn, trigger=False):
+        """One input on an axis: its name, then its settings (wrapping if needed). Returns the new y."""
+        top = yy
+        self.source_label(src, pygame.Rect(x0 + 4, yy - 2, w - 80, 26), "+ ", x0 + 16, w - 100)
+        self.button(pygame.Rect(x0 + w - 70, yy, 70, 22), "Remove", remove_fn, clip=area)
+        self.select_frame(src, pygame.Rect(x0 - 2, top - 4, w + 6, self.axis_source_height(w, trigger) - 2))
+        yy += 26
+        x = x0 + 16
+        for bw, label, fn, active in self.axis_specs(src, trigger):
+            if x + bw > x0 + w and x > x0 + 16:
+                x = x0 + 16
+                yy += 30
             self.button(pygame.Rect(x, yy, bw, 24), label, fn, active=active, clip=area)
             x += bw + 6
         return yy + 32
-
-    def draw_xbox_body(self, now, x0, w, y):
-        s = self.screen
-        H = self.size()[1]
-        name = self.target_name()
-
-        # selected input
-        sel_h = 136 if self.selected and self.selected["kind"] in ("button", "hatdir") else 60
-        chamfer(s, PANEL, (x0 - 6, y - 4, w + 12, sel_h), border_radius=6)
-        if self.selected is None:
-            self.text("Select an input on the left.", (x0 + 4, y + 4), self.font, DIM)
-        else:
-            sel = self.selected
-            self.text("Selected:  " + self.describe(sel), (x0 + 4, y + 2), self.font, SELECT, max_w=w - 8)
-            yy = y + 30
-            if sel["kind"] == "axis":
-                self.text("Click  + Add  next to a stick axis or trigger below (stick inputs are added together).",
-                          (x0 + 4, yy), self.small, DIM, max_w=w)
-            elif sel["kind"] == "hat":
-                self.text("Click  + Add  at the D-pad below.", (x0 + 4, yy), self.small, DIM, max_w=w)
-            elif sel["kind"] in ("button", "hatdir"):
-                self.text(f"Map to {name} button:", (x0 + 4, yy), self.small, DIM)
-                per_row = 9
-                bw = (w - (per_row - 1) * 6) // per_row
-                for k, b in enumerate(XBOX_BUTTONS):
-                    r = pygame.Rect(x0 + (k % per_row) * (bw + 6), yy + 22 + (k // per_row) * 34, bw, 28)
-                    on_it = any(input_key(x) == input_key(sel) for x in self.target_out()["buttons"].get(b, []))
-                    self.button(r, b, lambda b=b: self.add_xbox_button(b), active=on_it,
-                                color=None if on_it else SELECT_BTN)
-        y += sel_h + 8
-
-        # mapping list
-        bottom = H - 64
-        area = pygame.Rect(x0 - 6, y, w + 12, bottom - y - 6)
-        s.set_clip(area)
-        yy = y - self.scroll["r"]
-        out = self.cfg.get("xbox", {}).get(str(self.vid), {"axes": {}, "buttons": {}, "povs": {}})
-        live = self.xbox_outputs.get(self.vid, {"axes": {}, "buttons": {}})
-
-        self.section(f"Sticks and triggers on {name}", x0, w, yy)
-        yy += 38
-        for a in XBOX_AXES:
-            srcs = out["axes"].get(a, [])
-            trig = a in XBOX_TRIGGERS
-            cx, cw = self.output_card(x0, w, yy, len(srcs), 58, srcs, area)
-            yy = self.output_row(XBOX_AXIS_LABELS[a], live["axes"].get(a, 0.0), srcs, "axis",
-                                 lambda a=a: self.add_axis(a), cx, cw, yy, area, trigger=trig)
-            for i, src in enumerate(srcs):
-                self.card_separator(cx, cw, yy)
-                yy = self.axis_source_rows(src, cx, cw, yy, area, lambda a=a, i=i: self.remove("axes", a, i),
-                                           trigger=trig)
-            yy += 14
-
-        self.section("D-pad", x0, w, yy + 6)
-        yy += 44
-        dpad = out["povs"].get("dpad", [])
-        b = live["buttons"]
-        dx = (1 if b.get("RIGHT") else 0) - (1 if b.get("LEFT") else 0)
-        dy = (1 if b.get("UP") else 0) - (1 if b.get("DOWN") else 0)
-        cx, cw = self.output_card(x0, w, yy, len(dpad), 28, dpad, area)
-        yy = self.output_row("D-pad", core.hat_to_pov(dx, dy), dpad, "hat", self.add_dpad, cx, cw, yy, area,
-                             pov=True)
-        for i, src in enumerate(dpad):
-            self.card_separator(cx, cw, yy)
-            self.source_label(src, pygame.Rect(cx + 4, yy - 2, cw - 80, 26), "+ ", cx + 16, cw - 100)
-            self.button(pygame.Rect(cx + cw - 70, yy, 70, 22), "Remove",
-                        lambda i=i: self.remove("povs", "dpad", i), clip=area)
-            yy += 28
-        yy += 10
-
-        self.section("Buttons", x0, w, yy + 6)
-        yy += 34
-        if not any(out["buttons"].values()):
-            self.text("none", (x0, yy), self.small, DIM)
-            yy += 24
-        for b in XBOX_BUTTONS:
-            on = live["buttons"].get(b, False)
-            for i, src in enumerate(out["buttons"].get(b, [])):
-                r = pygame.Rect(x0, yy, 64, 24)
-                chamfer(s, HOT if on else ROW, r, border_radius=3)
-                if on:
-                    add_glow(s, r, HOT, 0.45)
-                lab = self.rendered(self.small, b, BG if on else TEXT)
-                s.blit(lab, lab.get_rect(center=r.center))
-                self.source_label(src, pygame.Rect(x0 + 68, yy, w - 146, 24), "<-  ", x0 + 74, w - 160, dy=3)
-                self.button(pygame.Rect(x0 + w - 70, yy, 70, 24), "Remove",
-                            lambda b=b, i=i: self.remove("buttons", b, i), clip=area)
-                yy += 28
-
-        self.max_scroll["r"] = max(0, yy + self.scroll["r"] - area.bottom + 10)
-        self.scroll["r"] = min(self.scroll["r"], self.max_scroll["r"])
-        s.set_clip(None)
-        self.draw_bottom(x0, w)
 
     # ------------------------------------------------------------ overlays (drawn last, catch all clicks)
     def draw_overlay(self):
@@ -1335,22 +1531,40 @@ class App:
                     color=BUTTON_ACTIVE if cal else None)
 
     def set_vid(self, vid, kind="vjoy"):
+        if (kind, vid) != (self.kind, self.vid):
+            self.focus = None
         self.kind = kind
         self.vid = vid
-        self.scroll["r"] = 0
+        self.scroll["m"] = self.scroll["r"] = 0
+        if self.focus is None and self.selected:
+            self.focus = self.first_output_with(self.selected)
         if kind == "vjoy" and self.selected and self.selected["kind"] in ("button", "hatdir"):
             self.btn_target = self.next_free_button(vid)
 
     # ------------------------------------------------------------ main loop
     def draw_frame(self, now):
+        self._hovering = False
         self.hits = []
         self.rhits = []
         GLOWS.clear()
         self.screen.fill(BG)
         self.draw_inputs(now)
         self.draw_outputs(now)
+        if getattr(self, "_link_changed", False) and not getattr(self, "_redrawing", False):
+            self._redrawing = True  # the focus shape moved: draw again so its background is under it
+            try:
+                return self.draw_frame(now)
+            finally:
+                self._redrawing = False
         apply_glow(self.screen)
         self.draw_overlay()
+        cursor = pygame.SYSTEM_CURSOR_HAND if self._hovering else pygame.SYSTEM_CURSOR_ARROW
+        if cursor != getattr(self, "_cursor", None):
+            self._cursor = cursor
+            try:
+                pygame.mouse.set_cursor(cursor)
+            except pygame.error:
+                pass
 
     def run(self, max_frames=None):
         clock = pygame.time.Clock()
@@ -1371,7 +1585,8 @@ class App:
                 elif self.inputs.handle_event(e):
                     pass
                 elif e.type == pygame.MOUSEWHEEL:
-                    side = "l" if pygame.mouse.get_pos()[0] < self.left_w() else "r"
+                    mx = pygame.mouse.get_pos()[0]
+                    side = "l" if mx < self.left_w() else ("m" if mx < self.columns()[2] - COL_GAP // 2 else "r")
                     self.scroll[side] = max(0, min(self.max_scroll[side], self.scroll[side] - e.y * 50))
                 elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                     clicks.append(e.pos)
