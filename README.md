@@ -69,7 +69,7 @@ The editor has three columns:
    - **Axes and hats:** click **+ Add** on the row you want in the overview.
    - **Buttons and hat directions:** choose the target button in the details column and click **Map**. Clicking a button cell in the overview picks that number for you.
 4. The output you added to opens in the details column. Click any row or button cell in the overview to open it there. Adjust each mapped input: **Invert**, **Curve**, **DZ** (deadzone), **In** and **Out**, or **Remove** it.
-5. Click **Save**. Your mapping is stored in `mapper_config.json` in this folder.
+5. Click **Save**. Your mapping is stored in `mapper_config.json` in this folder. If you close the editor with unsaved changes, it asks whether to save them first.
 
 The selected input is shown in **blue** everywhere:
 - its row on the left
@@ -110,8 +110,13 @@ Calibrated axes show **cal** next to their name. Right-click → **Reset calibra
 - Xbox sticks count "up" as positive. Flight sticks usually report "forward" as negative, so use **Invert** on Y axes if needed.
 - Up to 4 virtual pads. A pad is plugged in only while it has mappings and output is on.
 
+### Import and export
+- **Export...** (at the bottom) saves the configuration as the editor shows it, including unsaved changes, to a `.json` file of your choice. Use it as a backup, or to try different setups.
+- **Import...** with such a `.json` file replaces the current configuration. You are asked first, and nothing is written until you click **Save**.
+- **Import...** with a Joystick Gremlin `.xml` profile adds its mappings to the current configuration (see below).
+
 ### Joystick Gremlin import
-Click **Import Gremlin profile…** and pick your `.xml`. It imports these remaps, including response curves:
+Click **Import...** and pick your `.xml`. It imports these remaps, including response curves:
 - axis → vJoy axis
 - button → vJoy button
 - hat → POV hat

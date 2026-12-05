@@ -6,9 +6,11 @@ While this window is open it also feeds vJoy (switch with the Output button).
     python mapper_ui.py --import file.xml  # start by importing a Joystick Gremlin profile
 """
 import argparse
+import json
 import os
 import sys
 import time
+import warnings
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -66,6 +68,7 @@ BAR_BG = (8, 8, 9)
 TICK = (78, 78, 83)
 GOOD = (124, 204, 120)
 WARN = (236, 92, 80)
+MIN_W, MIN_H = 1140, 640  # smallest window: below that the columns would not fit
 COL_GAP = 48  # between the output overview and the details: the focus shape's joint runs here
 FOCUS_BG = (40, 41, 46)
 FOCUS_EDGE = (86, 87, 94)  # its outline: subtle  # the shape joining the clicked overview row and its details
@@ -228,7 +231,19 @@ class App:
         icon = load_window_icon()
         if icon is not None:
             pygame.display.set_icon(icon)  # title bar + taskbar
-        self.screen = pygame.display.set_mode((1480, 900), pygame.RESIZABLE)
+        # the three columns need about 1140 px; never start bigger than the screen, never get narrower than that
+        try:
+            dw, dh = pygame.display.get_desktop_sizes()[0]
+        except (pygame.error, IndexError):
+            dw, dh = 1920, 1080
+        self.screen = pygame.display.set_mode((min(1480, dw - 40), min(900, dh - 80)), pygame.RESIZABLE)
+        self.min_size = (min(MIN_W, dw), min(MIN_H, dh - 80))
+        try:
+            with warnings.catch_warnings():  # from_display_module is deprecated in pygame-ce 2.5, still works
+                warnings.simplefilter("ignore", DeprecationWarning)
+                pygame.Window.from_display_module().minimum_size = self.min_size
+        except (AttributeError, pygame.error):
+            pass  # not available: the VIDEORESIZE handler below puts the size back instead
         pygame.display.set_caption("Joystick Mapper")
         # Segoe UI (Windows' own UI font) for readability, Semibold for headings
         self.font = load_font(("segoeui.ttf",), 16)
@@ -238,7 +253,8 @@ class App:
         self._text_cache = {}
         self._fit_cache = {}
         self.dirty = False
-        self.confirm_quit = False
+        self.quit_dialog = False  # "unsaved changes" dialog when closing
+        self.quit_now = False
         try:
             self.cfg = load_config()
             self.status = "Loaded mapper_config.json" if os.path.exists(CONFIG_PATH) else \
@@ -331,7 +347,6 @@ class App:
 
     def changed(self, msg):
         self.dirty = True
-        self.confirm_quit = False
         self.status = msg + "  (not saved yet)"
 
     def touch(self, key, active, now):
@@ -580,8 +595,8 @@ class App:
                 lambda: self.delete_input(dev_id)), n > 0 or has_cal),
         ]}
 
-    def confirm(self, pos, question, fn):
-        self.menu = {"pos": pos, "title": question, "items": [("Delete", fn, True), ("Cancel", lambda: None, True)]}
+    def confirm(self, pos, question, fn, ok="Delete"):
+        self.menu = {"pos": pos, "title": question, "items": [(ok, fn, True), ("Cancel", lambda: None, True)]}
 
     def delete_output(self, kind, tid):
         self.cfg.get(kind, {}).pop(str(tid), None)
@@ -718,25 +733,35 @@ class App:
         self.status = "Output on - this window feeds vJoy and the Xbox pads" if on else \
             "Output off - vJoy and Xbox pads released (use this while mapper_run.py runs)"
 
-    def pick_file(self):
+    def file_dialog(self, save=False, **kw):
+        """Windows file dialog (tkinter). Returns the chosen path or None."""
         try:
             import tkinter as tk
             from tkinter import filedialog
             root = tk.Tk()
             root.withdraw()
             root.attributes("-topmost", True)
-            path = filedialog.askopenfilename(title="Choose a Joystick Gremlin profile",
-                                              filetypes=[("Gremlin profile", "*.xml"), ("All files", "*.*")])
+            path = (filedialog.asksaveasfilename if save else filedialog.askopenfilename)(parent=root, **kw)
             root.destroy()
             return path or None
         except Exception as e:
             self.status = f"No file dialog ({e}). Use: python mapper_ui.py --import file.xml"
             return None
 
+    def pick_file(self):
+        return self.file_dialog(title="Import a configuration or a Joystick Gremlin profile",
+                                filetypes=[("Joystick Mapper configuration or Gremlin profile", "*.json *.xml"),
+                                           ("Joystick Mapper configuration", "*.json"),
+                                           ("Joystick Gremlin profile", "*.xml"), ("All files", "*.*")])
+
     def do_import(self, path=None):
+        """Import: a Joystick Mapper configuration (.json) replaces the current one, after asking;
+        a Joystick Gremlin profile (.xml) is added to it. Nothing is written until Save."""
         path = path or self.pick_file()
         if not path:
             return
+        if path.lower().endswith(".json"):
+            return self.import_config(path)
         try:
             count, skipped = import_profile(path, self.cfg)
         except Exception as e:
@@ -748,6 +773,48 @@ class App:
         if skipped:
             msg += f" ({len(skipped)} things skipped - see console)"
         self.changed(msg)
+
+    def import_config(self, path, ask=True):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict) or not isinstance(data.get("vjoy", {}), dict) or \
+                    not isinstance(data.get("xbox", {}), dict) or not ("vjoy" in data or "xbox" in data):
+                raise ValueError("not a Joystick Mapper configuration")
+            new = load_config(path)
+        except (OSError, ValueError) as e:  # json errors are ValueErrors too
+            self.status = f"Import failed: {e}"
+            return
+        n = sum(len(srcs) for _, _, out in all_outputs(new) for sec in ("axes", "buttons", "povs")
+                for srcs in out.get(sec, {}).values())
+        name = os.path.basename(path)
+
+        def apply():
+            self.cfg = new
+            self.inputs.set_config(self.cfg)
+            self.focus = None
+            if self.selected:
+                self.focus = self.first_output_with(self.selected)
+            self.changed(f"Imported {name}: {n} mappings")
+
+        if ask:
+            self.confirm(pygame.mouse.get_pos(),
+                         f"Replace the current configuration with {name} ({n} mappings)?", apply, ok="Replace")
+        else:
+            apply()
+
+    def do_export(self):
+        """Export: writes what the editor shows now (also unsaved changes) to a file of your choice."""
+        path = self.file_dialog(save=True, title="Export the configuration", defaultextension=".json",
+                                initialfile="joystick-mapper-config.json",
+                                filetypes=[("Joystick Mapper configuration", "*.json")])
+        if not path:
+            return
+        try:
+            save_config(self.cfg, path)
+            self.status = f"Exported to {path}"
+        except OSError as e:
+            self.status = f"Export failed: {e}"
 
     # ------------------------------------------------------------ drawing helpers
     def rendered(self, font, s, color):
@@ -787,6 +854,17 @@ class App:
         color = SELECT if self.is_selected(src) else TEXT
         self.text(prefix + self.describe(src), (tx, rect.y + dy), self.small, color, max_w=max_w)
 
+    def input_bar(self, src, rect):
+        """The raw (calibrated) value of a mapped axis input, as on the left: white while it moves."""
+        dev = self.inputs.devices.get(src["dev"])
+        if dev is None or not dev.connected:
+            self.text("not connected", (rect.x, rect.y - 4), self.small, WARN)
+            return
+        v = self.inputs.axis(dev, src["index"])
+        t = self.track.get(input_key({"dev": src["dev"], "kind": "axis", "index": src["index"]}))
+        moving = t is not None and time.monotonic() - t[1] < GLOW
+        draw_bar(self.screen, rect, v, HOT if moving else ACCENT)
+
     def select_frame(self, src, rect):
         """Subtle blue border around one mapped input (its name and its buttons) if it is the selected input."""
         if self.is_selected(src):
@@ -794,9 +872,8 @@ class App:
             add_glow(self.screen, rect, SELECT, 0.08)
 
     def section(self, title, x0, w, y):
-        """Section heading: orange caps with a thin rule to the right edge."""
-        tw = self.text(title.upper(), (x0, y), self.big, ACCENT)
-        pygame.draw.line(self.screen, CARD_EDGE, (x0 + tw + 12, y + 12), (x0 + w, y + 12))
+        """Section heading in caps."""
+        self.text(title.upper(), (x0, y), self.big, ACCENT)
 
     def button(self, rect, label, on_click, enabled=True, active=False, clip=None, color=None):
         bg = color or (BUTTON_ACTIVE if active else (BUTTON if enabled else DISABLED))
@@ -822,11 +899,13 @@ class App:
             self.hits.append((r, fn))
 
     def mouse_pos(self):
-        return getattr(self, "mouse_override", None) or pygame.mouse.get_pos()
+        if getattr(self, "mouse_override", None):
+            return self.mouse_override
+        return pygame.mouse.get_pos() if pygame.mouse.get_focused() else (-1, -1)  # mouse outside the window
 
     def hover(self, rect, visible):
         """Subtle hover: lightens a clickable element under the mouse (not while a menu / dialog is open)."""
-        if self.menu or self.calib or not visible.collidepoint(self.mouse_pos()):
+        if ((self.menu or self.calib or self.quit_dialog) and not self._in_overlay) or not visible.collidepoint(self.mouse_pos()):
             return
         self._hovering = True
         light = pygame.Surface(rect.size)
@@ -882,7 +961,7 @@ class App:
                 if self.inputs.calibration(dev.id, i):
                     self.text("cal", (row.x + 66, row.y + 4), self.small, ACCENT)
                 bar = pygame.Rect(row.x + 96, row.y + 8, row.w - 330, row.h - 16)
-                draw_bar(s, bar, v, SELECT if is_sel else (HOT if glow > 0 else ACCENT))
+                draw_bar(s, bar, v, HOT if glow > 0 else ACCENT)  # input bars stay white, also when selected
                 self.text(f"{v:+.2f}", (bar.right + 10, row.y + 4), self.small, DIM)
                 if key in mapped:
                     self.text(", ".join(mapped[key]), (bar.right + 62, row.y + 4), self.small, TEXT,
@@ -954,7 +1033,6 @@ class App:
         self.max_scroll["l"] = max(0, y + self.scroll["l"] - H + 10)
         self.scroll["l"] = min(self.scroll["l"], self.max_scroll["l"])
         s.set_clip(None)
-        pygame.draw.line(s, CARD_EDGE, (lw - 1, 0), (lw - 1, H))  # divider between inputs and outputs
 
     # ------------------------------------------------------------ right: vJoy
     # ------------------------------------------------------------ right side: overview + details columns
@@ -1002,7 +1080,7 @@ class App:
                     self.toggle_output, color=(36, 80, 46) if self.out.enabled else (92, 42, 38))
         y += 38
         off = self.is_disabled(self.kind, self.vid)
-        self.button(pygame.Rect(x0 + w - 170, y - 3, 170, 24),
+        self.button(pygame.Rect(x0 + w - 170, y - 3, 170, 30),
                     f"{self.target_name()}: " + ("disabled" if off else "enabled"), self.toggle_target_enabled,
                     color=(92, 42, 38) if off else None)
         if self.kind == "xbox":
@@ -1017,8 +1095,7 @@ class App:
             label = f"vJoy {self.vid}"
         self.text(f"{label}: {msg}   |   {desc}", (x0, y), self.small, {"ok": GOOD, "error": WARN}.get(state, DIM),
                   max_w=w - 180)
-        y += 30
-        pygame.draw.line(s, CARD_LINE, (right_x - COL_GAP // 2, y), (right_x - COL_GAP // 2, H - 64))  # divider
+        y += 34
 
         if getattr(self, "_link_poly", None):
             pygame.draw.polygon(s, FOCUS_BG, self._link_poly)
@@ -1344,8 +1421,9 @@ class App:
     def draw_bottom(self, x0, w):
         H = self.size()[1]
         self.button(pygame.Rect(x0, H - 52, 110, 36), "Save", self.save, active=self.dirty)
-        self.button(pygame.Rect(x0 + 120, H - 52, 200, 36), "Import Gremlin profile...", self.do_import)
-        self.text(self.status, (x0 + 334, H - 44), self.small, HOT if self.dirty else DIM, max_w=w - 334)
+        self.button(pygame.Rect(x0 + 120, H - 52, 110, 36), "Import...", self.do_import)
+        self.button(pygame.Rect(x0 + 240, H - 52, 110, 36), "Export...", self.do_export)
+        self.text(self.status, (x0 + 364, H - 44), self.small, HOT if self.dirty else DIM, max_w=w - 364)
 
     def output_card(self, x0, w, yy, n_srcs, src_h, srcs, area):
         """Where the output and its inputs go (the focus shape is their background). Returns (x, w)."""
@@ -1411,7 +1489,9 @@ class App:
     def axis_source_rows(self, src, x0, w, yy, area, remove_fn, trigger=False):
         """One input on an axis: its name, then its settings (wrapping if needed). Returns the new y."""
         top = yy
-        self.source_label(src, pygame.Rect(x0 + 4, yy - 2, w - 80, 26), "+ ", x0 + 16, w - 100)
+        bw = max(80, min(170, w - 330))  # live input bar, white like on the left
+        self.source_label(src, pygame.Rect(x0 + 4, yy - 2, w - 80, 26), "+ ", x0 + 16, w - 110 - bw)
+        self.input_bar(src, pygame.Rect(x0 + w - 80 - bw, yy + 7, bw, 10))
         self.button(pygame.Rect(x0 + w - 70, yy, 70, 22), "Remove", remove_fn, clip=area)
         self.select_frame(src, pygame.Rect(x0 - 2, top - 4, w + 6, self.axis_source_height(w, trigger) - 2))
         yy += 26
@@ -1430,6 +1510,40 @@ class App:
             self.draw_calibration()
         elif self.menu:
             self.draw_menu()
+        if self.quit_dialog:  # on top of everything
+            self.draw_quit_dialog()
+
+    def quit_save(self):
+        self.save()
+        if self.dirty:  # saving failed: stay open, the status line says why
+            self.quit_dialog = False
+        else:
+            self.quit_now = True
+
+    def quit_discard(self):
+        self.quit_now = True
+
+    def draw_quit_dialog(self):
+        s = self.screen
+        W, H = self.size()
+        self.hits.append((pygame.Rect(0, 0, W, H), lambda: None))  # modal: block clicks behind it
+        dim = pygame.Surface((W, H), pygame.SRCALPHA)
+        dim.fill((0, 0, 0, 150))
+        s.blit(dim, (0, 0))
+        dw, dh = 520, 170
+        box = pygame.Rect((W - dw) // 2, (H - dh) // 2, dw, dh)
+        chamfer(s, PANEL, box, border_radius=8)
+        chamfer(s, CARD_EDGE, box, 1, border_radius=8)
+        x, y = box.x + 22, box.y + 18
+        self.text("Unsaved changes", (x, y), self.big)
+        self.text("Your mappings changed since the last save. Save them before closing?",
+                  (x, y + 38), self.small, DIM, max_w=dw - 44)
+        bh, by = 32, box.bottom - 52
+        self.button(pygame.Rect(box.right - 22 - 130, by, 130, bh), "Save and close", self.quit_save,
+                    color=SELECT_BTN)
+        self.button(pygame.Rect(box.right - 22 - 130 - 10 - 120, by, 120, bh), "Don't save", self.quit_discard,
+                    color=(92, 42, 38))
+        self.button(pygame.Rect(x, by, 90, bh), "Cancel", lambda: setattr(self, "quit_dialog", False))
 
     def draw_menu(self):
         s = self.screen
@@ -1543,7 +1657,7 @@ class App:
 
     # ------------------------------------------------------------ main loop
     def draw_frame(self, now):
-        self._hovering = False
+        self._hovering = self._in_overlay = False
         self.hits = []
         self.rhits = []
         GLOWS.clear()
@@ -1557,7 +1671,11 @@ class App:
             finally:
                 self._redrawing = False
         apply_glow(self.screen)
-        self.draw_overlay()
+        self._in_overlay = True  # hover only on the dialog / menu, not on what is behind it
+        try:
+            self.draw_overlay()
+        finally:
+            self._in_overlay = False
         cursor = pygame.SYSTEM_CURSOR_HAND if self._hovering else pygame.SYSTEM_CURSOR_ARROW
         if cursor != getattr(self, "_cursor", None):
             self._cursor = cursor
@@ -1577,9 +1695,9 @@ class App:
             now = time.monotonic()
             for e in pygame.event.get():
                 if e.type == pygame.QUIT:
-                    if self.dirty and not self.confirm_quit:
-                        self.confirm_quit = True
-                        self.status = "Unsaved changes! Click Save, or close again to discard them."
+                    if self.dirty:
+                        self.quit_dialog = True  # ask: save, discard or stay
+                        self.menu = None
                     else:
                         running = False
                 elif self.inputs.handle_event(e):
@@ -1593,12 +1711,18 @@ class App:
                 elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 3:
                     rclicks.append(e.pos)
                 elif e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE:
-                    self.menu = None
-                    self.calib = None
+                    if self.quit_dialog:
+                        self.quit_dialog = False
+                    else:
+                        self.menu = None
+                        self.calib = None
                 elif e.type == pygame.WINDOWMINIMIZED:
                     self.minimized = True
                 elif e.type in (pygame.WINDOWRESTORED, pygame.WINDOWMAXIMIZED, pygame.WINDOWSHOWN):
                     self.minimized = False
+                elif e.type == pygame.VIDEORESIZE and (e.w < self.min_size[0] or e.h < self.min_size[1]):
+                    self.screen = pygame.display.set_mode((max(e.w, self.min_size[0]), max(e.h, self.min_size[1])),
+                                                          pygame.RESIZABLE)
 
             self.inputs.poll()
             self.outputs = compute_outputs(self.cfg, self.inputs)
@@ -1617,7 +1741,7 @@ class App:
                             fn()
                             break
                 for pos in rclicks:
-                    if self.calib:
+                    if self.calib or self.quit_dialog:
                         break
                     self.menu = None
                     for rect, fn in reversed(self.rhits):
@@ -1626,6 +1750,8 @@ class App:
                             break
                 clicks = []
                 rclicks = []
+                if self.quit_now:
+                    break
                 pygame.display.flip()
                 frames += 1
                 if max_frames is not None and frames >= max_frames:
