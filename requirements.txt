@@ -1,5 +1,7 @@
 hidapi
 pyvjoy
 pygame-ce
+pystray
+Pillow
 # Optional, for the virtual Xbox 360 controller output (needs the ViGEmBus driver):
 # vgamepad

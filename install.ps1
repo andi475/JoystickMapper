@@ -132,10 +132,10 @@ try { [ShortcutAppId]::Set((Join-Path $programs 'Joystick Mapper.lnk'), 'Joystic
 catch { Write-Host "  (could not set the taskbar identity: $($_.Exception.Message))" -ForegroundColor Yellow }
 Write-Host "  Joystick Mapper         (editor)"
 
-# Play mode: no editor window, console shows status; close the console to stop.
+# Play mode: no window, just a tray icon (status, pause, open editor, quit). Hidden console as above.
 $lnk = $shell.CreateShortcut((Join-Path $programs 'Joystick Mapper - Play.lnk'))
-$lnk.TargetPath = $py.Exe
-$lnk.Arguments = "`"$(Join-Path $here 'mapper_run.py')`""
+$lnk.TargetPath = "$env:SystemRoot\System32\conhost.exe"
+$lnk.Arguments = "--headless `"$($py.Exe)`" `"$(Join-Path $here 'mapper_run.py')`""
 $lnk.WorkingDirectory = $here
 $lnk.IconLocation = $icon
 $lnk.Description = 'Joystick Mapper - feed vJoy/Xbox without the editor'

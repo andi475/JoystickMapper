@@ -38,6 +38,12 @@ for mod, pkg in (("hid", "hidapi"), ("pyvjoy", "pyvjoy"), ("pygame", "pygame-ce"
         line(OK, f"Python package {pkg}")
     except Exception as e:
         line(BAD, f"Python package {pkg} missing or broken ({e}) - run install.bat")
+for mod, pkg in (("pystray", "pystray"), ("PIL", "Pillow")):
+    try:
+        __import__(mod)
+        line(OK, f"Python package {pkg} (tray icon for Play)")
+    except Exception as e:
+        line(WARN, f"Python package {pkg} missing ({e}) - Play runs without a tray icon; run install.bat")
 
 # --- vJoy driver and devices
 try:

@@ -29,7 +29,7 @@ SpaceNavigator and any other game controller Windows sees.
 
 1. Download this folder (on GitHub: **Code → Download ZIP**) and unzip it somewhere permanent, for example `Documents\JoystickMapper`.
 2. Double-click **`install.bat`**. It does four things:
-   - installs the Python packages (`hidapi`, `pyvjoy`, `pygame-ce`, optionally `vgamepad`)
+   - installs the Python packages (`hidapi`, `pyvjoy`, `pygame-ce`, `pystray` and `Pillow` for the tray icon, optionally `vgamepad`)
    - asks whether you want Xbox controller support
    - creates two Start Menu entries: **Joystick Mapper** and **Joystick Mapper - Play**
    - checks vJoy, ViGEmBus, HidHide and your devices, and tells you what's missing
@@ -41,7 +41,18 @@ If you move the folder later, run `install.bat` again so the shortcuts point to 
 | Start | What it does |
 |---|---|
 | **Joystick Mapper** (Start Menu) or `start_editor.bat` | Opens the editor. While the editor is open it also sends your mapping to vJoy and the Xbox pads. The **Output** button turns that off. |
-| **Joystick Mapper - Play** (Start Menu) or `play.bat` | Runs your saved mapping without the editor. When you click **Save** in the editor, it reloads the mapping automatically. Close its window to stop. |
+| **Joystick Mapper - Play** (Start Menu) | Runs your saved mapping without the editor, with only a **tray icon** (next to the clock). When you click **Save** in the editor, it reloads the mapping automatically. |
+| `play.bat` | The same, plus a console window that shows what's happening. Useful for troubleshooting. |
+
+**Play's tray icon:** hover it to see whether it's running. Right-click it for:
+- the status of each vJoy device and Xbox pad
+- **Open editor**: Play pauses while the editor is open and picks up your saved changes when you close it. Double-clicking the icon does the same.
+- **Pause output**
+- **Reload config**
+- **Start with Windows**: tick it to start Play, quietly in the tray, whenever you log in. It's stored in your user's Windows startup list, and **Task Manager → Startup apps** shows it as well. Untick it before you delete the folder.
+- **Quit**
+
+The icon turns gray while nothing is being sent. Errors such as "in use by another program" pop up as a notification. Only one copy of Play runs at a time.
 
 ### Mapping
 1. On the left, move or press something on a device. That input lights up. Click it to select it.
@@ -104,7 +115,7 @@ It doesn't import macros, modes or conditions. Check the axes afterwards: Gremli
 | File | Purpose |
 |---|---|
 | `mapper_ui.py` | Editor |
-| `mapper_run.py` | Play mode (no window) |
+| `mapper_run.py` | Play mode (tray icon, no window; `--no-tray` for console only) |
 | `mapper_core.py` | Shared engine: devices, curves, vJoy and Xbox output |
 | `gremlin_import.py` | Joystick Gremlin profile import |
 | `check_setup.py` | Setup diagnostics |
