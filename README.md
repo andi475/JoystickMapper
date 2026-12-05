@@ -6,6 +6,7 @@ SpaceNavigator and any other game controller Windows sees.
 
 - **Outputs:** vJoy devices and virtual **Xbox 360 controllers** (XInput, for games that only support gamepads).
 - **Merge inputs:** several inputs on one output axis are **added together**. For example, a stick twist and a SpaceNavigator can share one axis.
+- **Axis calibration:** right-click an input axis to calibrate its ends and center.
 - **Per-input settings:** invert, response curve, deadzone, input half (`In`) and output half (`Out`). With these you can, for example, split a stick axis onto two outputs or use a full throttle travel as forward-only thrust.
 - **Buttons and hats:** map buttons and hats to vJoy buttons, POV hats, Xbox buttons or the D-pad. You can also map all buttons of a device in one click.
 - **3Dconnexion SpaceNavigator** support. Its axes are read directly, because Windows reports them as values that keep adding up.
@@ -52,6 +53,14 @@ If you move the folder later, run `install.bat` again so the shortcuts point to 
 5. Click **Save**. Your mapping is stored in `mapper_config.json` in this folder.
 
 Output bars are **green** while that output is actually being sent and **gray** otherwise.
+
+### Calibrating an axis
+If an axis doesn't reach -1/+1 or isn't at 0 when you let go, right-click it on the left and choose **Calibrate...**
+1. Move the axis all the way to both ends a few times.
+2. Let go of it and click **Set center**. For throttles and sliders, set **Has a center** to **no** instead.
+3. Check the **Result** bar, click **Apply**, then **Save**.
+
+Calibrated axes show **cal** next to their name. Right-click → **Reset calibration** removes it. Calibration belongs to the input, so it applies to every output that input is mapped to.
 
 ### Input and output halves
 | Goal | In | Out |

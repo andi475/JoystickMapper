@@ -39,7 +39,7 @@ try:
     from mapper_core import (AXIS_LABELS, CONFIG_PATH, DEADZONES, HAT_ARROWS, HAT_DIRS, MAX_XBOX, PRESET_CURVES,
                              IN_RANGE_LABELS, IN_RANGES, OUT_HALF_LABELS, OUT_HALVES, SPACENAV_ID, VJOY_AXES,
                              XBOX_AXES, XBOX_AXIS_LABELS, XBOX_BUTTONS, XBOX_TRIGGERS, Inputs, VJoyOutput,
-                             XboxOutput, all_outputs, compute_outputs, compute_xbox, curve_label, default_config,
+                             XboxOutput, all_outputs, apply_calibration, compute_outputs, compute_xbox, curve_label, default_config,
                              input_key, load_config, save_config, vjoy_out, xbox_out)
 except ImportError as e:
     fatal(f"A required Python package is missing: {e.name or e}\n\n"
@@ -143,6 +143,9 @@ class App:
         self.scroll = {"l": 0, "r": 0}
         self.max_scroll = {"l": 0, "r": 0}
         self.hits = []
+        self.rhits = []      # right-click targets (axis rows -> context menu)
+        self.menu = None     # open context menu: {"pos": (x, y), "items": [(label, fn, enabled)]}
+        self.calib = None    # open calibration dialog state, see open_calibration()
         self.outputs = {}
         self.minimized = False
         if import_path:
@@ -399,6 +402,93 @@ class App:
         src["deadzone"] = nxt
         self.changed(f"Deadzone: {int(nxt * 100)}%")
 
+    # ------------------------------------------------------------ context menu + calibration
+    def open_axis_menu(self, src, pos):
+        cal = self.inputs.calibration(src["dev"], src["index"])
+        self.menu = {"pos": pos, "items": [
+            ("Select", lambda: self.select(src), True),
+            ("Calibrate...", lambda: self.open_calibration(src), True),
+            ("Reset calibration", lambda: self.reset_calibration(src), cal is not None),
+        ]}
+
+    def reset_calibration(self, src):
+        dev_cal = self.cfg.get("calibration", {}).get(src["dev"], {})
+        dev_cal.pop(str(src["index"]), None)
+        if not dev_cal:
+            self.cfg.get("calibration", {}).pop(src["dev"], None)
+        self.changed(f"Calibration removed: {self.describe(src)}")
+
+    def open_calibration(self, src):
+        dev = self.inputs.devices.get(src["dev"])
+        if dev is None or not dev.connected:
+            self.status = "Device not connected"
+            return
+        v = dev.raw_axis(src["index"])
+        centered = abs(v) < 0.8  # resting near an end: probably a throttle or slider
+        self.calib = {"src": src, "min": v, "max": v, "center": v if centered else None,
+                      "centered": centered, "msg": ""}
+
+    def update_calibration(self):
+        c = self.calib
+        dev = self.inputs.devices.get(c["src"]["dev"]) if c else None
+        if dev is None or not dev.connected:
+            return None
+        v = dev.raw_axis(c["src"]["index"])
+        c["min"] = min(c["min"], v)
+        c["max"] = max(c["max"], v)
+        return v
+
+    def calib_set_center(self):
+        v = self.update_calibration()
+        if v is not None:
+            self.calib["center"] = v
+            self.calib["centered"] = True
+            self.calib["msg"] = ""
+
+    def calib_toggle_center(self):
+        c = self.calib
+        c["centered"] = not c["centered"]
+        if c["centered"] and c["center"] is None:
+            c["center"] = (c["min"] + c["max"]) / 2
+        c["msg"] = ""
+
+    def calib_restart(self):
+        src = self.calib["src"]
+        centered = self.calib["centered"]
+        self.open_calibration(src)
+        if self.calib:
+            self.calib["centered"] = centered
+            if not centered:
+                self.calib["center"] = None
+
+    def calib_values(self):
+        """The calibration the dialog would save, or (None, reason)."""
+        c = self.calib
+        lo, hi = c["min"], c["max"]
+        if hi - lo < 0.2:
+            return None, "Move the axis all the way to both ends first."
+        cal = {"min": round(lo, 4), "max": round(hi, 4)}
+        if c["centered"]:
+            ctr = c["center"]
+            margin = (hi - lo) * 0.1
+            if ctr is None or not (lo + margin < ctr < hi - margin):
+                return None, "The center is too close to an end - let go of the axis and click Set center."
+            cal["center"] = round(ctr, 4)
+        return cal, ""
+
+    def calib_apply(self):
+        cal, why = self.calib_values()
+        if cal is None:
+            self.calib["msg"] = why
+            return
+        src = self.calib["src"]
+        self.cfg.setdefault("calibration", {}).setdefault(src["dev"], {})[str(src["index"])] = cal
+        self.calib = None
+        self.changed(f"Calibrated {self.describe(src)}")
+
+    def calib_cancel(self):
+        self.calib = None
+
     def save(self):
         try:
             save_config(self.cfg)
@@ -495,7 +585,7 @@ class App:
                 continue
 
             for i in range(dev.num_axes):
-                v = dev.axis(i)
+                v = self.inputs.axis(dev, i)
                 src = {"dev": dev.id, "kind": "axis", "index": i}
                 key = input_key(src)
                 age = now - self.touch(key, v, now)
@@ -504,7 +594,9 @@ class App:
                 pygame.draw.rect(s, blend(ROW, HOT_BG, glow), row, border_radius=4)
                 if key == sel:
                     pygame.draw.rect(s, ACCENT, row, 2, border_radius=4)
-                self.text(dev.axis_label(i), (row.x + 10, row.y + 4), self.small, max_w=80)
+                self.text(dev.axis_label(i), (row.x + 10, row.y + 4), self.small, max_w=56)
+                if self.inputs.calibration(dev.id, i):
+                    self.text("cal", (row.x + 66, row.y + 4), self.small, ACCENT)
                 bar = pygame.Rect(row.x + 96, row.y + 8, row.w - 330, row.h - 16)
                 draw_bar(s, bar, v, HOT if glow > 0 else ACCENT)
                 self.text(f"{v:+.2f}", (bar.right + 10, row.y + 4), self.small, DIM)
@@ -512,6 +604,9 @@ class App:
                     self.text(", ".join(mapped[key]), (bar.right + 62, row.y + 4), self.small, GOOD,
                               max_w=row.right - bar.right - 70)
                 self.click_area(row, lambda s_=src: self.select(s_), area)
+                r = row.clip(area)
+                if r.w > 0 and r.h > 0:
+                    self.rhits.append((r, lambda pos, s_=src: self.open_axis_menu(s_, pos)))
                 y += ROW_H
 
             cells = [({"dev": dev.id, "kind": "button", "index": i}, str(i + 1), 40) for i in range(dev.num_buttons)]
@@ -872,6 +967,104 @@ class App:
         s.set_clip(None)
         self.draw_bottom(x0, w)
 
+    # ------------------------------------------------------------ overlays (drawn last, catch all clicks)
+    def draw_overlay(self):
+        if self.calib:
+            self.draw_calibration()
+        elif self.menu:
+            self.draw_menu()
+
+    def draw_menu(self):
+        s = self.screen
+        W, H = self.size()
+        items = self.menu["items"]
+        mw, ih = 190, 28
+        mh = ih * len(items) + 8
+        x = min(self.menu["pos"][0], W - mw - 4)
+        y = min(self.menu["pos"][1], H - mh - 4)
+
+        def close():
+            self.menu = None
+        self.hits.append((pygame.Rect(0, 0, W, H), close))  # click anywhere else closes the menu
+        box = pygame.Rect(x, y, mw, mh)
+        pygame.draw.rect(s, CARD, box, border_radius=6)
+        pygame.draw.rect(s, CARD_EDGE, box, 1, border_radius=6)
+        mouse = pygame.mouse.get_pos()
+        for n, (label, fn, enabled) in enumerate(items):
+            r = pygame.Rect(x + 4, y + 4 + n * ih, mw - 8, ih)
+            if enabled and r.collidepoint(mouse):
+                pygame.draw.rect(s, BUTTON_ACTIVE, r, border_radius=4)
+            self.text(label, (r.x + 10, r.y + 5), self.small, TEXT if enabled else DIM)
+            if enabled:
+                self.hits.append((r, lambda f=fn: (close(), f())))
+
+    def draw_calibration(self):
+        s = self.screen
+        W, H = self.size()
+        c = self.calib
+        v = self.update_calibration()
+        self.hits.append((pygame.Rect(0, 0, W, H), lambda: None))  # modal: block clicks behind it
+        dim = pygame.Surface((W, H), pygame.SRCALPHA)
+        dim.fill((0, 0, 0, 140))
+        s.blit(dim, (0, 0))
+        dw, dh = 600, 330
+        box = pygame.Rect((W - dw) // 2, (H - dh) // 2, dw, dh)
+        pygame.draw.rect(s, PANEL, box, border_radius=8)
+        pygame.draw.rect(s, CARD_EDGE, box, 1, border_radius=8)
+        x, y, iw = box.x + 20, box.y + 16, dw - 40
+        self.text("Calibrate " + self.describe(c["src"]), (x, y), self.big, max_w=iw)
+        y += 34
+        connected = v is not None
+        if not connected:
+            self.text("Device not connected.", (x, y), self.small, WARN)
+            v = 0.0
+        else:
+            self.text("1. Move the axis all the way to both ends a few times.", (x, y), self.small, DIM)
+            y += 20
+            self.text("2. Let go of it (or put it in the middle), then click Set center."
+                      if c["centered"] else "2. No center: the ends map straight to -1 and +1 (throttles, sliders).",
+                      (x, y), self.small, DIM)
+        y += 32
+
+        # raw bar with the recorded ends (orange) and center (blue)
+        scale = max(1.0, abs(c["min"]), abs(c["max"]), abs(v))
+        self.text("Raw", (x, y + 2), self.small)
+        bar = pygame.Rect(x + 70, y + 6, iw - 70, 14)
+        draw_bar(s, bar, max(-1.0, min(1.0, v / scale)), ACCENT)
+
+        def mark(val, color):
+            px = bar.x + int((val / scale + 1) / 2 * bar.w)
+            pygame.draw.line(s, color, (px, bar.y - 5), (px, bar.bottom + 4), 3)
+        mark(c["min"], HOT)
+        mark(c["max"], HOT)
+        if c["centered"] and c["center"] is not None:
+            mark(c["center"], GOOD)
+        y += 28
+        ctr = f"{c['center']:+.3f}" if c["centered"] and c["center"] is not None else "none"
+        self.text(f"now {v:+.3f}    min {c['min']:+.3f}    center {ctr}    max {c['max']:+.3f}",
+                  (x + 70, y), self.small, DIM)
+        y += 34
+
+        cal, why = self.calib_values()
+        self.text("Result", (x, y + 2), self.small)
+        bar2 = pygame.Rect(x + 70, y + 6, iw - 140, 14)
+        res = apply_calibration(v, cal) if cal else 0.0
+        draw_bar(s, bar2, res, GOOD if cal else BAR_GRAY)
+        self.text(f"{res:+.2f}" if cal else "-", (bar2.right + 12, y + 2), self.small, DIM)
+        y += 40
+
+        bh = 30
+        self.button(pygame.Rect(x, y, 120, bh), "Set center", self.calib_set_center, enabled=connected)
+        self.button(pygame.Rect(x + 130, y, 170, bh), "Has a center: " + ("yes" if c["centered"] else "no"),
+                    self.calib_toggle_center)
+        self.button(pygame.Rect(x + 310, y, 100, bh), "Start over", self.calib_restart)
+        y += bh + 14
+        if c["msg"]:
+            self.text(c["msg"], (x, y), self.small, WARN, max_w=iw)
+        self.button(pygame.Rect(box.right - 240, box.bottom - 50, 100, bh), "Cancel", self.calib_cancel)
+        self.button(pygame.Rect(box.right - 130, box.bottom - 50, 110, bh), "Apply", self.calib_apply,
+                    color=(40, 110, 60) if cal else None)
+
     def set_vid(self, vid, kind="vjoy"):
         self.kind = kind
         self.vid = vid
@@ -880,11 +1073,20 @@ class App:
             self.btn_target = self.next_free_button(vid)
 
     # ------------------------------------------------------------ main loop
+    def draw_frame(self, now):
+        self.hits = []
+        self.rhits = []
+        self.screen.fill(BG)
+        self.draw_inputs(now)
+        self.draw_outputs(now)
+        self.draw_overlay()
+
     def run(self, max_frames=None):
         clock = pygame.time.Clock()
         frames = 0
         last_draw = 0.0
         clicks = []
+        rclicks = []
         running = True
         while running:
             now = time.monotonic()
@@ -902,6 +1104,11 @@ class App:
                     self.scroll[side] = max(0, min(self.max_scroll[side], self.scroll[side] - e.y * 50))
                 elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                     clicks.append(e.pos)
+                elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 3:
+                    rclicks.append(e.pos)
+                elif e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE:
+                    self.menu = None
+                    self.calib = None
                 elif e.type == pygame.WINDOWMINIMIZED:
                     self.minimized = True
                 elif e.type in (pygame.WINDOWRESTORED, pygame.WINDOWMAXIMIZED, pygame.WINDOWSHOWN):
@@ -912,19 +1119,27 @@ class App:
             self.out.write(self.outputs)
             self.xbox_outputs = compute_xbox(self.cfg, self.inputs)
             self.xout.write(self.xbox_outputs)
+            if self.calib:
+                self.update_calibration()  # catch the ends between frames too
 
             if not self.minimized and now - last_draw >= DRAW_INTERVAL:
                 last_draw = now
-                self.hits = []
-                self.screen.fill(BG)
-                self.draw_inputs(now)
-                self.draw_outputs(now)
+                self.draw_frame(now)
                 for pos in clicks:
                     for rect, fn in reversed(self.hits):
                         if rect.collidepoint(pos):
                             fn()
                             break
+                for pos in rclicks:
+                    if self.calib:
+                        break
+                    self.menu = None
+                    for rect, fn in reversed(self.rhits):
+                        if rect.collidepoint(pos):
+                            fn(pos)
+                            break
                 clicks = []
+                rclicks = []
                 pygame.display.flip()
                 frames += 1
                 if max_frames is not None and frames >= max_frames:

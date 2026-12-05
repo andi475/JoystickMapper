@@ -51,7 +51,8 @@ OUT_HALF_LABELS = {None: "Out: full", "pos": "Out: + half", "neg": "Out: - half"
 
 # ---------------------------------------------------------------- config
 def default_config():
-    return {"version": 2, "spacenav": {"max_raw": 350, "deadzone": 15}, "vjoy": {}, "xbox": {}}
+    # calibration: {device id: {axis index (str): {"min", "max", optional "center"}}} in raw -1..1 units
+    return {"version": 2, "spacenav": {"max_raw": 350, "deadzone": 15}, "calibration": {}, "vjoy": {}, "xbox": {}}
 
 
 def load_config(path=CONFIG_PATH):
@@ -60,6 +61,7 @@ def load_config(path=CONFIG_PATH):
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
         cfg["spacenav"].update(data.get("spacenav", {}))
+        cfg["calibration"] = data.get("calibration", {})
         cfg["vjoy"] = data.get("vjoy", {})
         cfg["xbox"] = data.get("xbox", {})
     for out in list(cfg["vjoy"].values()) + list(cfg["xbox"].values()):
@@ -148,6 +150,22 @@ def curve_label(curve):
     return curve.get("preset", "Custom")
 
 
+# ---------------------------------------------------------------- calibration
+def apply_calibration(v, cal):
+    """Maps a raw axis value to -1..1 using the recorded ends (and center, if the axis has one)."""
+    if not cal:
+        return max(-1.0, min(1.0, v))
+    lo, hi = cal["min"], cal["max"]
+    c = cal.get("center")
+    if c is None:  # throttle/slider: straight line from min to max
+        out = -1.0 + 2.0 * (v - lo) / (hi - lo) if hi > lo else 0.0
+    elif v >= c:
+        out = (v - c) / (hi - c) if hi > c else 0.0
+    else:
+        out = (v - c) / (c - lo) if c > lo else 0.0
+    return max(-1.0, min(1.0, out))
+
+
 # ---------------------------------------------------------------- input devices
 class JoyDevice:
     """A normal joystick/throttle read through pygame (SDL)."""
@@ -164,6 +182,8 @@ class JoyDevice:
 
     def axis(self, i):
         return self.joy.get_axis(i) if i < self.num_axes else 0.0
+
+    raw_axis = axis  # uncalibrated value, used while calibrating
 
     def button(self, i):
         return bool(self.joy.get_button(i)) if i < self.num_buttons else False
@@ -261,12 +281,16 @@ class SpaceNavDevice:
             elif rid == 3 and len(data) >= 2:
                 self.buttons = data[1]
 
-    def axis(self, i):
+    def raw_axis(self, i):
+        """Not clamped, so calibration can find ends beyond max_raw."""
         sn = self.cfg["spacenav"]
         r = self.raw[i] if i < 6 else 0
         if abs(r) < sn["deadzone"]:
             return 0.0
-        return max(-1.0, min(1.0, r / sn["max_raw"]))
+        return r / sn["max_raw"]
+
+    def axis(self, i):
+        return max(-1.0, min(1.0, self.raw_axis(i)))
 
     def button(self, i):
         return bool(self.buttons & (1 << i))
@@ -280,12 +304,22 @@ class SpaceNavDevice:
 
 class Inputs:
     def __init__(self, cfg):
+        self.cfg = cfg
         self.spacenav = SpaceNavDevice(cfg)
         self.devices = {}
         self.refresh()
 
     def set_config(self, cfg):
+        self.cfg = cfg
         self.spacenav.cfg = cfg
+
+    def calibration(self, dev_id, i):
+        return self.cfg.get("calibration", {}).get(dev_id, {}).get(str(i))
+
+    def axis(self, dev, i):
+        """Calibrated axis value of a device, -1..1."""
+        cal = self.calibration(dev.id, i)
+        return apply_calibration(dev.raw_axis(i), cal) if cal else dev.axis(i)
 
     def refresh(self):
         devs, counts = {}, {}
@@ -319,7 +353,7 @@ class Inputs:
         if dev is None or not dev.connected:
             return (0, 0) if kind == "hat" else (0.0 if kind == "axis" else False)
         if kind == "axis":
-            v = dev.axis(src["index"])
+            v = self.axis(dev, src["index"])
             dz = src.get("deadzone", 0.0)
             if dz:
                 v = 0.0 if abs(v) < dz else math.copysign((abs(v) - dz) / (1 - dz), v)
