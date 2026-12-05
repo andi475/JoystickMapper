@@ -6,6 +6,7 @@ While this window is open it also feeds vJoy (switch with the Output button).
     python mapper_ui.py --import file.xml  # start by importing a Joystick Gremlin profile
 """
 import argparse
+import copy
 import json
 import os
 import sys
@@ -42,7 +43,7 @@ try:
                              IN_RANGE_LABELS, IN_RANGES, OUT_HALF_LABELS, OUT_HALVES, SPACENAV_ID, VJOY_AXES,
                              XBOX_AXES, XBOX_AXIS_LABELS, XBOX_BUTTONS, XBOX_TRIGGERS, Inputs, VJoyOutput,
                              XboxOutput, all_outputs, apply_calibration, compute_outputs, compute_xbox, curve_label, default_config,
-                             input_key, load_config, save_config, vjoy_out, xbox_out)
+                             input_key, load_config, pov_key, save_config, vjoy_out, xbox_out, XBOX_DPAD)
 except ImportError as e:
     fatal(f"A required Python package is missing: {e.name or e}\n\n"
           f"Run install.bat in the Joystick Mapper folder, then start it again.", traceback.format_exc())
@@ -230,6 +231,31 @@ def set_taskbar_identity():
         pass
 
 
+def color_title_bar():
+    """Gives the window's title bar the app's background color (Windows 11). Windows 10 gets a dark
+    title bar instead; anything older keeps the default."""
+    try:
+        import ctypes
+        hwnd = pygame.display.get_wm_info().get("window")
+        if not hwnd:
+            return
+        dwm = ctypes.windll.dwmapi
+
+        def put(attr, value):
+            v = ctypes.c_int(value)
+            return dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), attr, ctypes.byref(v), ctypes.sizeof(v))
+
+        def colorref(rgb):
+            return rgb[0] | rgb[1] << 8 | rgb[2] << 16
+
+        put(20, 1)  # DWMWA_USE_IMMERSIVE_DARK_MODE: dark buttons and text, also on Windows 10
+        put(35, colorref(BG))    # DWMWA_CAPTION_COLOR (Windows 11)
+        put(34, colorref(BG))    # DWMWA_BORDER_COLOR
+        put(36, colorref(DIM))   # DWMWA_TEXT_COLOR
+    except Exception:
+        pass  # not Windows, or too old: keep the default title bar
+
+
 def load_window_icon():
     try:
         return pygame.image.load_sized_svg(ICON_SVG, (64, 64))
@@ -259,6 +285,7 @@ class App:
         except (AttributeError, pygame.error):
             pass  # not available: the VIDEORESIZE handler below puts the size back instead
         pygame.display.set_caption("Joystick Mapper")
+        color_title_bar()
         # Segoe UI (Windows' own UI font) for readability, Semibold for headings
         self.font = load_font(("segoeui.ttf",), 16)
         self.small = load_font(("segoeui.ttf",), 14)
@@ -297,14 +324,14 @@ class App:
         self.outputs = {}
         self.minimized = False
         if import_path:
-            self.do_import(import_path)
+            self.do_import(import_path, ask=False)  # asked for on the command line: no question
 
     # ------------------------------------------------------------ helpers
     def size(self):
         return self.screen.get_size()
 
     def left_w(self):
-        return max(440, int(self.size()[0] * 0.36))
+        return max(420, int(self.size()[0] * 0.31))
 
     def dev_name(self, dev_id):
         return dev_id
@@ -335,9 +362,10 @@ class App:
             for n, srcs in o["buttons"].items():
                 for s in srcs:
                     out.setdefault(input_key(s), []).append(f"{p} B{n}" if kind == "vjoy" else f"{p} {n}")
-            for n, srcs in o["povs"].items():
+            for k, srcs in o["povs"].items():
+                n, _, d = k.partition("-")
                 for s in srcs:
-                    out.setdefault(input_key(s), []).append(f"{p} POV{n}" if kind == "vjoy" else f"{p} D-pad")
+                    out.setdefault(input_key(s), []).append(f"{p} POV{n}{HAT_ARROWS.get(d, '')}")
         return out
 
     def target_name(self):
@@ -442,17 +470,6 @@ class App:
         self.focus = ("buttons", name)
         self.changed(f"{self.describe(src)} -> {self.target_name()} {name}")
 
-    def add_dpad(self):
-        s = self.selected
-        srcs = self.target_out()["povs"].setdefault("dpad", [])
-        src = {"dev": s["dev"], "kind": "hat", "index": s["index"]}
-        if any(input_key(x) == input_key(src) for x in srcs):
-            self.status = "Already mapped there"
-            return
-        srcs.append(src)
-        self.focus = ("povs", "dpad")
-        self.changed(f"{self.describe(src)} -> {self.target_name()} D-pad")
-
     def cycle_out_half(self, src):
         cur = src.get("out_half")
         nxt = OUT_HALVES[(OUT_HALVES.index(cur) + 1) % len(OUT_HALVES)] if cur in OUT_HALVES else None
@@ -485,16 +502,24 @@ class App:
         self.changed(f"{self.describe(src)} -> vJoy {self.vid} button {self.btn_target}")
         self.btn_target = self.next_free_button(self.vid, self.btn_target)
 
-    def add_pov(self, n):
+    def add_pov_dir(self, key):
+        """Maps the selected button or hat direction to one direction of a vJoy POV hat ("1-up")."""
         s = self.selected
-        srcs = vjoy_out(self.cfg, self.vid)["povs"].setdefault(str(n), [])
-        src = {"dev": s["dev"], "kind": "hat", "index": s["index"]}
+        src = {"dev": s["dev"], "kind": s["kind"], "index": s["index"]}
+        if s["kind"] == "hatdir":
+            src["dir"] = s["dir"]
+        srcs = vjoy_out(self.cfg, self.vid)["povs"].setdefault(key, [])
         if any(input_key(x) == input_key(src) for x in srcs):
             self.status = "Already mapped there"
             return
         srcs.append(src)
-        self.focus = ("povs", str(n))
-        self.changed(f"{self.describe(src)} -> vJoy {self.vid} POV {n}")
+        self.focus = ("povs", key)
+        self.changed(f"{self.describe(src)} -> vJoy {self.vid} {self.pov_label(key)}")
+
+    @staticmethod
+    def pov_label(key):
+        n, _, d = key.partition("-")
+        return f"POV {n} {HAT_ARROWS.get(d, '')}".strip()
 
     def map_all_buttons(self, dev):
         if self.kind == "xbox":
@@ -514,17 +539,19 @@ class App:
                 break
             out["buttons"][str(n)] = [src]
             added += 1
-        povs_used = {int(k) for k, v in out["povs"].items() if v}
+        povs_used = {int(k.partition("-")[0]) for k, v in out["povs"].items() if v}
+        mapped = {input_key(s) for srcs in out["povs"].values() for s in srcs}
         p = 1
         for h in range(dev.num_hats):
-            src = {"dev": dev.id, "kind": "hat", "index": h}
-            if any(input_key(src) == input_key(s) for srcs in out["povs"].values() for s in srcs):
+            dirs = [{"dev": dev.id, "kind": "hatdir", "index": h, "dir": d} for d in HAT_DIRS]
+            if any(input_key(src) in mapped for src in dirs):
                 continue
             while p in povs_used:
                 p += 1
             if info and p > info["povs"]:
                 break
-            out["povs"][str(p)] = [src]
+            for src in dirs:
+                out["povs"][pov_key(p, src["dir"])] = [src]
             povs_used.add(p)
             added += 1
         if added:
@@ -545,8 +572,9 @@ class App:
                 break
             out["buttons"][free.pop(0)] = [src]
             added += 1
-        if dev.num_hats and not out["povs"].get("dpad"):
-            out["povs"]["dpad"] = [{"dev": dev.id, "kind": "hat", "index": 0}]
+        if dev.num_hats and not any(out["buttons"].get(b) for b in XBOX_DPAD.values()):
+            for d, b in XBOX_DPAD.items():  # the first hat becomes the D-pad
+                out["buttons"][b] = [{"dev": dev.id, "kind": "hatdir", "index": 0, "dir": d}]
             added += 1
         if added:
             self.changed(f"Mapped {added} buttons/hats of {dev.id} to {self.target_name()}")
@@ -768,40 +796,33 @@ class App:
                                            ("Joystick Mapper configuration", "*.json"),
                                            ("Joystick Gremlin profile", "*.xml"), ("All files", "*.*")])
 
-    def do_import(self, path=None):
-        """Import: a Joystick Mapper configuration (.json) replaces the current one, after asking;
-        a Joystick Gremlin profile (.xml) is added to it. Nothing is written until Save."""
+    def do_import(self, path=None, ask=True):
+        """Import replaces the current configuration, after asking: a Joystick Mapper configuration
+        (.json) as it is, a Joystick Gremlin profile (.xml) as its mappings (calibration and SpaceNavigator
+        settings are kept, Gremlin has none). Nothing is written until Save."""
         path = path or self.pick_file()
         if not path:
             return
-        if path.lower().endswith(".json"):
-            return self.import_config(path)
+        name = os.path.basename(path)
         try:
-            count, skipped = import_profile(path, self.cfg)
-        except Exception as e:
+            if path.lower().endswith(".json"):
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict) or not isinstance(data.get("vjoy", {}), dict) or                         not isinstance(data.get("xbox", {}), dict) or not ("vjoy" in data or "xbox" in data):
+                    raise ValueError("not a Joystick Mapper configuration")
+                new, skipped = load_config(path), []
+            else:
+                new = default_config()
+                new["calibration"] = copy.deepcopy(self.cfg.get("calibration", {}))
+                new["spacenav"] = copy.deepcopy(self.cfg.get("spacenav", new["spacenav"]))
+                _, skipped = import_profile(path, new)
+        except Exception as e:  # unreadable file, bad JSON (a ValueError) or XML
             self.status = f"Import failed: {e}"
             return
         for s in skipped:
             print("Import skipped:", s)
-        msg = f"Imported {count} mappings from {os.path.basename(path)}"
-        if skipped:
-            msg += f" ({len(skipped)} things skipped - see console)"
-        self.changed(msg)
-
-    def import_config(self, path, ask=True):
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict) or not isinstance(data.get("vjoy", {}), dict) or \
-                    not isinstance(data.get("xbox", {}), dict) or not ("vjoy" in data or "xbox" in data):
-                raise ValueError("not a Joystick Mapper configuration")
-            new = load_config(path)
-        except (OSError, ValueError) as e:  # json errors are ValueErrors too
-            self.status = f"Import failed: {e}"
-            return
         n = sum(len(srcs) for _, _, out in all_outputs(new) for sec in ("axes", "buttons", "povs")
                 for srcs in out.get(sec, {}).values())
-        name = os.path.basename(path)
 
         def apply():
             self.cfg = new
@@ -809,7 +830,10 @@ class App:
             self.focus = None
             if self.selected:
                 self.focus = self.first_output_with(self.selected)
-            self.changed(f"Imported {name}: {n} mappings")
+            msg = f"Imported {name}: {n} mappings"
+            if skipped:
+                msg += f" ({len(skipped)} things skipped - see console)"
+            self.changed(msg)
 
         if ask:
             self.confirm(pygame.mouse.get_pos(),
@@ -976,24 +1000,22 @@ class App:
                 self.text(dev.axis_label(i), (row.x + 10, row.y + 4), self.small, HOT if is_sel else TEXT, max_w=56)
                 if self.inputs.calibration(dev.id, i):
                     self.text("cal", (row.x + 66, row.y + 4), self.small, ACCENT)
-                bar = pygame.Rect(row.x + 96, row.y + 8, row.w - 330, row.h - 16)
+                bar = pygame.Rect(row.x + 96, row.y + 8, row.w - 96 - 100, row.h - 16)
                 draw_bar(s, bar, v, BAR_IN_HOT if glow > 0 else BAR_IN)  # input bars stay white, also when selected
                 self.text(f"{v:+.2f}", (bar.right + 10, row.y + 4), self.small, DIM)
-                if key in mapped:
-                    self.text(", ".join(mapped[key]), (bar.right + 62, row.y + 4), self.small, TEXT,
-                              max_w=row.right - bar.right - 70)
+                if key in mapped:  # number of outputs it feeds, like the overview's input count
+                    self.text(f"×{len(mapped[key])}", (bar.right + 62, row.y + 4), self.small, DIM)
                 self.click_area(row, lambda s_=src: self.select(s_), area)
                 r = row.clip(area)
                 if r.w > 0 and r.h > 0:
                     self.rhits.append((r, lambda pos, s_=src: self.open_axis_menu(s_, pos)))
                 y += ROW_H
 
-            cells = [({"dev": dev.id, "kind": "button", "index": i}, str(i + 1), 40) for i in range(dev.num_buttons)]
+            cells = [({"dev": dev.id, "kind": "button", "index": i}, str(i + 1), 36) for i in range(dev.num_buttons)]
             for h in range(dev.num_hats):
-                cells.append(({"dev": dev.id, "kind": "hat", "index": h}, f"Hat {h + 1}", 56))
                 for d in HAT_DIRS:
                     cells.append(({"dev": dev.id, "kind": "hatdir", "index": h, "dir": d},
-                                  f"{h + 1}{HAT_ARROWS[d]}", 40))
+                                  f"{h + 1}{HAT_ARROWS[d]}", 36))
             x = 10
             if cells:
                 y += 2
@@ -1002,11 +1024,7 @@ class App:
                     x = 10
                     y += 30
                 key = input_key(src)
-                if src["kind"] == "hat":
-                    hv = dev.hat(src["index"])
-                    active = hv != (0, 0)
-                else:
-                    active = bool(self.inputs.read(src))
+                active = bool(self.inputs.read(src))
                 age = now - self.touch(key, active, now)
                 rect = pygame.Rect(x, y, w, 26)
                 is_sel = key == sel  # the selected input stays blue, also while pressed
@@ -1057,7 +1075,7 @@ class App:
         W = self.size()[0]
         lw = self.left_w()
         mid_x = lw + 14
-        mid_w = max(300, int(W * 0.249))
+        mid_w = max(300, int(W * 0.27))
         right_x = mid_x + mid_w + COL_GAP
         return mid_x, mid_w, right_x, max(320, W - right_x - 14)
 
@@ -1145,14 +1163,16 @@ class App:
             pts += [(right, bb), (N, bb), (N, y1), (x0, y1)]
         else:
             pts += [(right, bb), (L, bb), (L, y1), (x0, y1)]
-        clean = self.bevel(pts)
+        # the left end follows the element's own shape: top-left cut like its chamfer, bottom-left square
+        cut = getattr(self, "_focus_cut", 6)
+        clean = self.bevel(pts, corners={(x0, y0): cut, (x0, y1): 0})
         # the background is drawn before the columns, from this: a change needs one more frame
         self._link_changed = clean != getattr(self, "_link_poly", None)
         self._link_poly = clean
         pygame.draw.lines(s, FOCUS_EDGE, True, clean, 1)
 
     @staticmethod
-    def bevel(pts, outer=6, inner=14):
+    def bevel(pts, outer=6, inner=14, corners=None):
         """Cuts the corners of a right-angled polygon: outer corners a little (like the rest of the UI),
         inner corners more, so the joints flare out smoothly."""
         pts = [p for i, p in enumerate(pts) if p != pts[i - 1]]
@@ -1167,6 +1187,7 @@ class App:
             (px, py), (nx, ny) = pts[i - 1], pts[(i + 1) % n]
             cross = (x - px) * (ny - y) - (y - py) * (nx - x)
             want = outer if (cross > 0) == (area > 0) else inner
+            want = (corners or {}).get((x, y), want)  # a corner with its own cut (0 = square)
             for qx, qy in ((px, py), (nx, ny)):
                 d = max(abs(qx - x), abs(qy - y)) or 1
                 c = min(want, d // 2)
@@ -1179,7 +1200,7 @@ class App:
         self._overview_area = pygame.Rect(x0 - 6, y, w + 12, H - 64 - y - 6)
         return self._overview_area
 
-    def overview_row(self, label, v, srcs, accepts, add_fn, focus_key, x0, w, yy, area, trigger=False, pov=False,
+    def overview_row(self, label, v, srcs, accepts, add_fn, focus_key, x0, w, yy, area, trigger=False,
                      missing=False):
         s = self.screen
         sel = self.selected
@@ -1194,17 +1215,16 @@ class App:
             add_glow(s, pygame.Rect(row.x, row.y, 3, row.h), SELECT, 0.5)
         if focused:
             self._focus_rect = row.inflate(8, 4)
+            self._focus_cut = 7  # the row's chamfer (6) seen from 2-4 px outside
         self.click_area(row, lambda k=focus_key: self.set_focus(k), area)
         self.text(label, (x0 + 10, yy + 3), self.small, WARN if missing else (TEXT if srcs else DIM), max_w=48)
         add_w = 58
-        bar = pygame.Rect(x0 + 60, yy + 8, w - 60 - add_w - 36, 10)
-        if pov:
-            self.text("centered" if v < 0 else f"{v / 100:.0f}°", (bar.x, yy + 4), self.small,
-                      HOT if v >= 0 else DIM)
-        else:
-            sending = (self.out if self.kind == "vjoy" else self.xout).status(self.vid)[0] == "ok"
-            color = BAR_GOOD if (sending and srcs and not missing) else BAR_GRAY
-            (draw_bar01 if trigger else draw_bar)(s, bar, v, color)
+        bar = pygame.Rect(x0 + 60, yy + 8, w - 60 - add_w - 36 - 50, 10)
+        sending = (self.out if self.kind == "vjoy" else self.xout).status(self.vid)[0] == "ok"
+        color = BAR_GOOD if (sending and srcs and not missing) else BAR_GRAY
+        (draw_bar01 if trigger else draw_bar)(s, bar, v, color)
+        self.text(f"{v:.2f}" if trigger else f"{v:+.2f}", (bar.right + 8, yy + 4), self.small, DIM)
+        bar = bar.move(50, 0)  # the input count goes after the value
         if srcs:
             self.text(f"\u00d7{len(srcs)}", (bar.right + 8, yy + 4), self.small, DIM)  # number of inputs
         if ok and not has_sel:
@@ -1227,6 +1247,7 @@ class App:
         if self.focus == focus_key:
             chamfer(s, ACCENT, rect, 1, border_radius=2)
             self._focus_rect = rect.inflate(4, 4)
+            self._focus_cut = 6  # the cell's chamfer (5) seen from 2 px outside
         lab = self.rendered(self.small, label, BG if on else (TEXT if srcs else DIM))
         s.blit(lab, lab.get_rect(center=rect.center))
         self.click_area(rect, lambda k=focus_key: self.set_focus(k), area)
@@ -1253,24 +1274,32 @@ class App:
             yy = self.overview_row(AXIS_LABELS[a], live["axes"].get(a, 0.0), out["axes"].get(a, []), ("axis",),
                                    lambda a=a: self.add_axis(a), ("axes", a), x0, w, yy, area,
                                    missing=info is not None and a not in info["axes"])
-        n_povs = info["povs"] if info else 4
-        pov_ids = sorted(set(range(1, n_povs + 1)) | {int(k) for k, v in out["povs"].items() if v})
-        if pov_ids:
-            yy = self.overview_heading("POV hats", x0, w, yy + 8)
-        for n in pov_ids:
-            yy = self.overview_row(f"POV {n}", live["povs"].get(n, -1), out["povs"].get(str(n), []), ("hat",),
-                                   lambda n=n: self.add_pov(n), ("povs", str(n)), x0, w, yy, area, pov=True,
-                                   missing=n > n_povs)
-
         yy = self.overview_heading("Buttons", x0, w, yy + 8)
         limit = info["buttons"] if info else 32
         used = [int(k) for k, v in out["buttons"].items() if v]
         cw, ch, gap = 38, 24, 4
         per_row = max(1, (w + gap) // (cw + gap))
-        for k, n in enumerate(range(1, max([limit] + used) + 1)):
+        if per_row >= 8:
+            per_row -= per_row % 4  # 8, 12, 16 per row: button counts come in multiples of 8
+        cw = (w + gap) // per_row - gap  # cells fill the column width, like the rows above
+        cells = [(str(n), live["buttons"].get(n, False), out["buttons"].get(str(n), []), ("buttons", str(n)), n > limit)
+                 for n in range(1, max([limit] + used) + 1)]
+        # then the POV hats, as four directions each, like the hats after the buttons on the left
+        n_povs = info["povs"] if info else 4
+        pov_ids = sorted(set(range(1, n_povs + 1)) | {int(k.partition("-")[0]) for k, v in out["povs"].items() if v})
+        if pov_ids:
+            cells += [None] * (-len(cells) % per_row)  # POVs start on a new row
+        for n in pov_ids:
+            for d in HAT_DIRS:
+                key = pov_key(n, d)
+                srcs = out["povs"].get(key, [])
+                cells.append((f"{n}{HAT_ARROWS[d]}", any(self.inputs.read(x) for x in srcs), srcs, ("povs", key),
+                              n > n_povs))
+        for k, cell in enumerate(cells):
             r = pygame.Rect(x0 + (k % per_row) * (cw + gap), yy + (k // per_row) * (ch + gap), cw, ch)
-            self.button_cell(str(n), live["buttons"].get(n, False), out["buttons"].get(str(n), []),
-                             ("buttons", str(n)), r, area, over=n > limit)
+            if cell:
+                label, on, srcs, key, over = cell
+                self.button_cell(label, on, srcs, key, r, area, over=over)
         yy = r.bottom + 10
         self.finish_scroll("m", yy, area)
 
@@ -1286,9 +1315,6 @@ class App:
             yy = self.overview_row(XBOX_AXIS_LABELS[a], live["axes"].get(a, 0.0), out["axes"].get(a, []), ("axis",),
                                    lambda a=a: self.add_axis(a), ("axes", a), x0, w, yy, area,
                                    trigger=a in XBOX_TRIGGERS)
-        yy = self.overview_heading("D-pad", x0, w, yy + 8)
-        yy = self.overview_row("D-pad", self.xbox_dpad_value(live), out["povs"].get("dpad", []), ("hat",),
-                               self.add_dpad, ("povs", "dpad"), x0, w, yy, area, pov=True)
         yy = self.overview_heading("Buttons", x0, w, yy + 8)
         cw, ch, gap = 56, 24, 4
         per_row = max(1, (w + gap) // (cw + gap))
@@ -1297,51 +1323,34 @@ class App:
             self.button_cell(b, live["buttons"].get(b, False), out["buttons"].get(b, []), ("buttons", b), r, area)
         self.finish_scroll("m", r.bottom + 10, area)
 
-    @staticmethod
-    def xbox_dpad_value(live):
-        b = live["buttons"]
-        dx = (1 if b.get("RIGHT") else 0) - (1 if b.get("LEFT") else 0)
-        dy = (1 if b.get("UP") else 0) - (1 if b.get("DOWN") else 0)
-        return core.hat_to_pov(dx, dy)
-
     # ---- right column: the selected input, then everything about the focused output
     def draw_selected_panel(self, x0, w, y):
-        s = self.screen
+        """Only for a selected button or hat direction: where to map it. Axes and hats need no panel,
+        their blue + Add buttons in the middle column already show where they can go."""
         sel = self.selected
+        if sel is None or sel["kind"] not in ("button", "hatdir"):
+            return y
         info = self.vinfo()
         name = self.target_name()
         per_row = max(1, (w + 6) // 58)
-        if sel is not None and sel["kind"] in ("button", "hatdir"):
-            sel_h = 96 if self.kind == "vjoy" else 60 + ((len(XBOX_BUTTONS) + per_row - 1) // per_row) * 34
-        else:
-            sel_h = 60
-        chamfer(s, PANEL, (x0 - 6, y - 4, w + 12, sel_h), border_radius=6)
-        if sel is None:
-            self.text("Select an input on the left.", (x0 + 4, y + 4), self.font, DIM)
-            return y + sel_h + 8
+        sel_h = 60 if self.kind == "vjoy" else 60 + ((len(XBOX_BUTTONS) + per_row - 1) // per_row) * 34
         self.text("Selected:  " + self.describe(sel), (x0 + 4, y + 2), self.font, SELECT, max_w=w - 8)
         yy = y + 30
-        if sel["kind"] == "axis":
-            self.text("Click  + Add  at an axis in the middle column.",
-                      (x0 + 4, yy), self.small, DIM, max_w=w)
-        elif sel["kind"] == "hat":
-            self.text("Click  + Add  at a hat in the middle column.", (x0 + 4, yy), self.small, DIM,
-                      max_w=w)
-        elif self.kind == "vjoy":
-            self.text(f"Map to {name} button:", (x0 + 4, yy + 26), self.small, DIM)
+        if self.kind == "vjoy":
+            self.text(f"Map to {name} button:", (x0 + 4, yy + 4), self.small, DIM)
             bx = x0 + 160
-            self.button(pygame.Rect(bx, yy + 22, 30, 28), "-",
+            self.button(pygame.Rect(bx, yy, 30, 28), "-",
                         lambda: setattr(self, "btn_target", max(1, self.btn_target - 1)))
             limit = info["buttons"] if info else 128
             over = self.btn_target > limit
-            self.text(str(self.btn_target), (bx + 40, yy + 26), self.font, WARN if over else TEXT)
-            self.button(pygame.Rect(bx + 74, yy + 22, 30, 28), "+",
+            self.text(str(self.btn_target), (bx + 40, yy + 4), self.font, WARN if over else TEXT)
+            self.button(pygame.Rect(bx + 74, yy, 30, 28), "+",
                         lambda: setattr(self, "btn_target", self.btn_target + 1))
-            self.button(pygame.Rect(bx + 112, yy + 22, 70, 28), "Map", self.add_button, enabled=not over,
+            self.button(pygame.Rect(bx + 112, yy, 70, 28), "Map", self.add_button, enabled=not over,
                         color=None if over else SELECT_BTN)
             used = self.btn_target in self.used_buttons(self.vid)
             note = f"only {limit} buttons" if over else ("already used - both press it" if used else "free")
-            self.text(note, (bx + 192, yy + 26), self.small, WARN if (over or used) else DIM, max_w=x0 + w - bx - 192)
+            self.text(note, (bx + 192, yy + 4), self.small, WARN if (over or used) else DIM, max_w=x0 + w - bx - 192)
         else:
             self.text(f"Map to {name} button:", (x0 + 4, yy), self.small, DIM)
             bw = (w - (per_row - 1) * 6) // per_row
@@ -1388,19 +1397,15 @@ class App:
             for i, src in enumerate(srcs):
                 yy = self.axis_source_rows(src, cx, cw, yy, area, lambda i=i: self.remove("axes", key, i),
                                            trigger=trig)
-        elif section == "povs":
-            label = "D-pad" if key == "dpad" else f"POV {key}"
-            if xbox:
-                live = self.xbox_dpad_value(self.xbox_outputs.get(self.vid, {"buttons": {}}))
-                add_fn = self.add_dpad
-            else:
-                live = self.outputs.get(self.vid, {"povs": {}})["povs"].get(int(key), -1)
-                add_fn = lambda: self.add_pov(int(key))
+        elif section == "povs":  # one direction of a vJoy POV hat: works like a button
+            label = self.pov_label(key)
+            on = any(self.inputs.read(x) for x in srcs)
             self.section(f"{name} - {label}", x0 + 8, w - 8, yy)
             yy += 38
             cx, cw = self.output_card(x0, w, yy, len(srcs), 28, srcs, area)
-            yy = self.output_row(label, live, srcs, "hat", add_fn, cx, cw, yy, area, pov=True,
-                                 missing=not xbox and info is not None and int(key) > info["povs"])
+            yy = self.output_row(label, 0.0, srcs, ("button", "hatdir"), lambda: self.add_pov_dir(key), cx, cw, yy,
+                                 area, button_on=on,
+                                 missing=info is not None and int(key.partition("-")[0]) > info["povs"])
             for i, src in enumerate(srcs):
                 self.select_frame(src, pygame.Rect(cx - 2, yy - 4, cw + 6, 30))
                 self.source_label(src, pygame.Rect(cx + 4, yy - 2, cw - 80, 26), "+ ", cx + 16, cw - 100)
@@ -1445,9 +1450,9 @@ class App:
         """Where the output and its inputs go (the focus shape is their background). Returns (x, w)."""
         return x0 + 8, w - 14
 
-    def output_row(self, label, v, srcs, accepts, add_fn, x0, w, yy, area, trigger=False, pov=False,
+    def output_row(self, label, v, srcs, accepts, add_fn, x0, w, yy, area, trigger=False,
                    missing=False, button_on=None):
-        """One output (axis / POV / D-pad / button): live preview plus '+ Add' for the selected input."""
+        """One output (axis / button / POV direction): live preview plus '+ Add' for the selected input."""
         s = self.screen
         sel = self.selected
         accepts = accepts if isinstance(accepts, tuple) else (accepts,)
@@ -1463,9 +1468,6 @@ class App:
         bar = pygame.Rect(x0 + 96, yy + 8, w - 96 - 150, 12)
         if button_on is not None:
             self.text("pressed" if button_on else "released", (bar.x, yy + 3), self.small, HOT if button_on else DIM)
-        elif pov:
-            direction = "centered" if v < 0 else f"pressed {v / 100:.0f}°"
-            self.text(direction, (bar.x, yy + 3), self.small, HOT if v >= 0 else DIM)
         else:
             (draw_bar01 if trigger else draw_bar)(s, bar, v, bar_color)
             self.text(f"{v:+.2f}", (bar.right + 8, yy + 3), self.small, DIM)

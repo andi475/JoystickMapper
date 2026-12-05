@@ -2,7 +2,7 @@
 including response curves. Macros, modes, conditions etc. are reported as skipped."""
 import xml.etree.ElementTree as ET
 
-from mapper_core import VJOY_AXES
+from mapper_core import HAT_DIRS, VJOY_AXES, pov_key
 
 
 def _close(p, q):
@@ -72,8 +72,9 @@ def import_profile(path, cfg):
                                 out["buttons"].setdefault(r.get("button"), []).append(
                                     {"dev": name, "kind": "button", "index": iid - 1})
                             elif tag == "hat" and r.get("hat"):
-                                out["povs"].setdefault(r.get("hat"), []).append(
-                                    {"dev": name, "kind": "hat", "index": iid - 1})
+                                for d in HAT_DIRS:  # a hat is four buttons: one mapping per direction
+                                    out["povs"].setdefault(pov_key(r.get("hat"), d), []).append(
+                                        {"dev": name, "kind": "hatdir", "index": iid - 1, "dir": d})
                             else:
                                 skipped.append(f"{name} {tag} {iid}: unsupported remap {dict(r.attrib)}")
                                 continue

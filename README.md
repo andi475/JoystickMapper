@@ -8,7 +8,7 @@ SpaceNavigator and any other game controller Windows sees.
 - **Merge inputs:** several inputs on one output axis are **added together**. For example, a stick twist and a SpaceNavigator can share one axis.
 - **Axis calibration:** right-click an input axis to calibrate its ends and center.
 - **Per-input settings:** invert, response curve, deadzone, input half (`In`) and output half (`Out`). With these you can, for example, split a stick axis onto two outputs or use a full throttle travel as forward-only thrust.
-- **Buttons and hats:** map buttons and hats to vJoy buttons, POV hats, Xbox buttons or the D-pad. You can also map all buttons of a device in one click.
+- **Buttons and hats:** a hat or D-pad is simply four buttons (↑ → ↓ ←), on the inputs and on the outputs. Map any button or hat direction to a vJoy button, a direction of a vJoy POV hat, or an Xbox button (the D-pad is UP/DOWN/LEFT/RIGHT). Two neighbouring directions pressed together give a diagonal. You can also map all buttons and hats of a device in one click.
 - **3Dconnexion SpaceNavigator** support. Its axes are read directly, because Windows reports them as values that keep adding up.
 - **Gremlin import:** imports **Joystick Gremlin R13 profiles**, including axis curves.
 - **Live editor:** every input and output shows a live bar. To map, select an input and click **+ Add** at the output you want.
@@ -59,15 +59,15 @@ The editor has three columns:
 
 | Column | What it shows |
 |---|---|
-| **Inputs** (left) | every device, axis, button and hat, with live values |
-| **Overview** (middle) | every output of the selected vJoy / Xbox tab in one compact list: axes, hats and a grid of buttons, each with a live bar. `×2` means two inputs feed that output. |
-| **Details** (right) | the selected input, then the output you clicked in the overview, with all its inputs and their settings. The overview row you clicked and everything the details column shows for it sit on one joined, outlined background, so you can see which output is shown. |
+| **Inputs** (left) | every device, axis, button and hat direction, with live values. `×2` means that input feeds two outputs. |
+| **Overview** (middle) | every output of the selected vJoy / Xbox tab in one compact list: axes with live bars, then a grid of buttons followed by the four directions of each POV hat (`1↑ 1→ 1↓ 1←`), like the hats after the buttons on the left. `×2` means two inputs feed that output. |
+| **Details** (right) | the output you clicked in the overview, with all its inputs and their settings. The overview row you clicked and everything the details column shows for it sit on one joined, outlined background, so you can see which output is shown. |
 
 1. On the left, move or press something on a device. That input lights up. Click it to select it.
 2. At the top, pick a tab: **vJoy 1, vJoy 2, …** or **Xbox 1, …**
 3. Map the selected input:
-   - **Axes and hats:** click **+ Add** on the row you want in the overview.
-   - **Buttons and hat directions:** choose the target button in the details column and click **Map**. Clicking a button cell in the overview picks that number for you.
+   - **Axes:** click **+ Add** on the row you want in the overview.
+   - **Buttons and hat directions:** choose the target button at the top of the details column and click **Map**. Or click a button cell or a POV direction (↑ → ↓ ←) in the overview and click **+ Add** in the details column.
 4. The output you added to opens in the details column. Click any row or button cell in the overview to open it there. Adjust each mapped input: **Invert**, **Curve**, **DZ** (deadzone), **In** and **Out**, or **Remove** it.
 5. Click **Save**. Your mapping is stored in `mapper_config.json` in this folder. If you close the editor with unsaved changes, it asks whether to save them first.
 
@@ -113,13 +113,13 @@ Calibrated axes show **cal** next to their name. Right-click → **Reset calibra
 ### Import and export
 - **Export...** (at the bottom) saves the configuration as the editor shows it, including unsaved changes, to a `.json` file of your choice. Use it as a backup, or to try different setups.
 - **Import...** with such a `.json` file replaces the current configuration. You are asked first, and nothing is written until you click **Save**.
-- **Import...** with a Joystick Gremlin `.xml` profile adds its mappings to the current configuration (see below).
+- **Import...** with a Joystick Gremlin `.xml` profile also replaces the current mappings, after asking (see below). Calibration and SpaceNavigator settings are kept, because Gremlin profiles have none.
 
 ### Joystick Gremlin import
 Click **Import...** and pick your `.xml`. It imports these remaps, including response curves:
 - axis → vJoy axis
 - button → vJoy button
-- hat → POV hat
+- hat → POV hat (as its four directions)
 
 It doesn't import macros, modes or conditions. Check the axes afterwards: Gremlin and this tool number some axes differently.
 

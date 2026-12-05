@@ -88,7 +88,7 @@ def summary(cfg, inputs, out):
     for vid, o in sorted(cfg["vjoy"].items(), key=lambda kv: int(kv[0])):
         n_axes = sum(1 for s in o["axes"].values() if s)
         n_btn = sum(1 for s in o["buttons"].values() if s)
-        n_pov = sum(1 for s in o["povs"].values() if s)
+        n_pov = len({k.partition("-")[0] for k, s in o["povs"].items() if s})
         off = "  (disabled - not sent)" if o.get("disabled") else ""
         print(f"  vJoy {vid}: {n_axes} axes, {n_btn} buttons, {n_pov} POV hats mapped{off}")
     for pid, o in sorted(cfg.get("xbox", {}).items(), key=lambda kv: int(kv[0])):
@@ -96,7 +96,7 @@ def summary(cfg, inputs, out):
         n_btn = sum(1 for s in o["buttons"].values() if s)
         off = "  (disabled - not sent)" if o.get("disabled") else ""
         print(f"  Xbox {pid}: {n_axes} sticks/triggers, {n_btn} buttons, "
-              f"D-pad {'yes' if o['povs'].get('dpad') else 'no'}{off}")
+              f"D-pad {'yes' if any(o['buttons'].get(b) for b in ('UP', 'RIGHT', 'DOWN', 'LEFT')) else 'no'}{off}")
 
 
 # ---------------------------------------------------------------- tray icon

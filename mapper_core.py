@@ -52,7 +52,7 @@ OUT_HALF_LABELS = {None: "Out: full", "pos": "Out: + half", "neg": "Out: - half"
 # ---------------------------------------------------------------- config
 def default_config():
     # calibration: {device id: {axis index (str): {"min", "max", optional "center"}}} in raw -1..1 units
-    return {"version": 2, "spacenav": {"max_raw": 350, "deadzone": 15}, "calibration": {}, "vjoy": {}, "xbox": {}}
+    return {"version": 3, "spacenav": {"max_raw": 350, "deadzone": 15}, "calibration": {}, "vjoy": {}, "xbox": {}}
 
 
 def load_config(path=CONFIG_PATH):
@@ -67,7 +67,43 @@ def load_config(path=CONFIG_PATH):
     for out in list(cfg["vjoy"].values()) + list(cfg["xbox"].values()):
         for section in ("axes", "buttons", "povs"):
             out.setdefault(section, {})
+    hats_as_buttons(cfg)
     return cfg
+
+
+XBOX_DPAD = {"up": "UP", "right": "RIGHT", "down": "DOWN", "left": "LEFT"}
+
+
+def pov_key(n, d):
+    """Config key of one direction of a vJoy POV hat, e.g. "1-up"."""
+    return f"{n}-{d}"
+
+
+def hats_as_buttons(cfg):
+    """Hats and D-pads are four buttons everywhere. Converts mappings of a whole hat (older configs,
+    Gremlin profiles) into one mapping per direction: vJoy POV n -> "n-up" ... "n-left", Xbox D-pad ->
+    the UP/RIGHT/DOWN/LEFT buttons. Returns the number of converted hat mappings."""
+    converted = 0
+    for kind, _, out in all_outputs(cfg):
+        povs = out.setdefault("povs", {})
+        for key in list(povs):
+            if "-" in key:
+                continue  # already one direction
+            srcs = povs.pop(key)
+            for src in srcs:
+                if src.get("kind") != "hat":
+                    continue
+                converted += 1
+                for d in HAT_DIRS:
+                    new = {"dev": src["dev"], "kind": "hatdir", "index": src["index"], "dir": d}
+                    if kind == "xbox":
+                        target = out.setdefault("buttons", {}).setdefault(XBOX_DPAD[d], [])
+                    else:
+                        target = povs.setdefault(pov_key(key, d), [])
+                    if all(input_key(x) != input_key(new) for x in target):
+                        target.append(new)
+    cfg["version"] = 3
+    return converted
 
 
 def save_config(cfg, path=CONFIG_PATH):
@@ -398,7 +434,8 @@ def hat_to_pov(x, y):
 
 
 def compute_outputs(cfg, inputs):
-    """Combine all mapped inputs. Axes are summed (then clamped), buttons OR-ed, hats: first non-centered wins."""
+    """Combine all mapped inputs. Axes are summed (then clamped), buttons OR-ed, POV hats are built from
+    their four directions (two neighbours pressed = a diagonal)."""
     result = {}
     for vid, out in cfg["vjoy"].items():
         axes = {}
@@ -406,17 +443,16 @@ def compute_outputs(cfg, inputs):
             if srcs:
                 axes[name] = max(-1.0, min(1.0, sum(inputs.read(s) for s in srcs)))
         buttons = {int(n): any(inputs.read(s) for s in srcs) for n, srcs in out["buttons"].items() if srcs}
-        povs = {}
-        for n, srcs in out["povs"].items():
-            if not srcs:
+        dirs = {}  # POV number -> [x, y] from its four direction "buttons"
+        for key, srcs in out["povs"].items():
+            n, _, d = key.partition("-")
+            if not srcs or d not in HAT_DIRS:
                 continue
-            val = -1
-            for s in srcs:
-                x, y = inputs.read(s)
-                if (x, y) != (0, 0):
-                    val = hat_to_pov(x, y)
-                    break
-            povs[int(n)] = val
+            xy = dirs.setdefault(int(n), [0, 0])
+            if any(inputs.read(s) for s in srcs):
+                xy[0] += HAT_DIRS[d][0]
+                xy[1] += HAT_DIRS[d][1]
+        povs = {n: hat_to_pov(max(-1, min(1, x)), max(-1, min(1, y))) for n, (x, y) in dirs.items()}
         result[int(vid)] = {"axes": axes, "buttons": buttons, "povs": povs, "disabled": bool(out.get("disabled"))}
     return result
 
@@ -613,7 +649,7 @@ class VJoyOutput:
 
 # ---------------------------------------------------------------- Xbox 360 (XInput) output
 def compute_xbox(cfg, inputs):
-    """Per virtual pad: sticks -1..1 (summed), triggers 0..1, buttons OR-ed, D-pad from a hat."""
+    """Per virtual pad: sticks -1..1 (summed), triggers 0..1, buttons (D-pad included) OR-ed."""
     result = {}
     for pid, out in cfg.get("xbox", {}).items():
         axes = {}
@@ -626,20 +662,6 @@ def compute_xbox(cfg, inputs):
             else:
                 axes[name] = max(-1.0, min(1.0, sum(inputs.read(s) for s in srcs)))
         buttons = {n: any(inputs.read(s) for s in srcs) for n, srcs in out["buttons"].items() if srcs}
-        dpad = (0, 0)
-        for s in out["povs"].get("dpad", []):
-            hv = inputs.read(s)
-            if hv != (0, 0):
-                dpad = hv
-                break
-        if dpad[1] > 0:
-            buttons["UP"] = True
-        if dpad[1] < 0:
-            buttons["DOWN"] = True
-        if dpad[0] > 0:
-            buttons["RIGHT"] = True
-        if dpad[0] < 0:
-            buttons["LEFT"] = True
         mapped = any(srcs for section in ("axes", "buttons", "povs") for srcs in out[section].values())
         result[int(pid)] = {"axes": axes, "buttons": buttons, "mapped": mapped, "disabled": bool(out.get("disabled"))}
     return result
