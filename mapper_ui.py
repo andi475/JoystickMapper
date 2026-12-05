@@ -45,25 +45,31 @@ except ImportError as e:
     fatal(f"A required Python package is missing: {e.name or e}\n\n"
           f"Run install.bat in the Joystick Mapper folder, then start it again.", traceback.format_exc())
 
-BG = (22, 24, 29)
-PANEL = (32, 35, 42)
-ROW = (40, 44, 53)
-BUTTON = (58, 63, 75)
-DISABLED = (44, 47, 55)
-TEXT = (222, 224, 230)
-DIM = (140, 146, 158)
-ACCENT = (90, 160, 255)
-BUTTON_ACTIVE = (38, 84, 160)  # darker blue for active/selected button backgrounds
-HOT = (255, 196, 60)
-HOT_BG = (92, 74, 30)
-MAPPED_BG = (34, 66, 48)
-BAR_GRAY = (128, 134, 148)  # output preview bars by default
-CARD = (37, 41, 50)       # background of one output's group on the right
-CARD_EDGE = (60, 66, 79)
-CARD_LINE = (52, 57, 68)   # separators inside a card
-BAR_BG = (24, 26, 32)
-GOOD = (110, 200, 120)
-WARN = (240, 120, 100)
+# Cockpit theme: shades of gray. The only colors left are status: green = being sent, red = problem.
+BG = (12, 12, 13)
+PANEL = (21, 21, 23)
+ROW = (32, 32, 35)
+BUTTON = (50, 50, 54)
+DISABLED = (28, 28, 30)
+TEXT = (226, 226, 229)
+DIM = (136, 136, 141)
+ACCENT = (206, 206, 211)        # light gray: selection, headings, input bars
+BUTTON_ACTIVE = (84, 84, 90)    # active/selected button backgrounds
+HOT = (255, 255, 255)           # white: input that is moving / pressed
+HOT_BG = (66, 66, 71)
+MAPPED_BG = (48, 48, 53)        # button cells that are mapped somewhere
+BAR_GRAY = (96, 96, 101)        # output preview bars by default
+CARD = (24, 24, 26)             # background of one output's group on the right
+CARD_EDGE = (66, 66, 71)
+CARD_LINE = (42, 42, 45)        # separators inside a card
+BAR_BG = (8, 8, 9)
+TICK = (78, 78, 83)
+GOOD = (124, 204, 120)
+WARN = (236, 92, 80)
+ADD_TINT = (40, 40, 44)         # rows the selected input can be added to
+SELECT = (104, 156, 224)        # blue: the input you clicked, and everything on the right that belongs to it
+SELECT_BG = (24, 44, 71)        # #182c47 - behind its mappings on the right
+SELECT_BTN = (34, 62, 100)      # "+ Add" / "Map" buttons it can be added with (a step lighter than #182c47)
 GLOW = 1.5
 MOVE_THRESHOLD = 0.10
 ROW_H = 28
@@ -74,21 +80,123 @@ def blend(c1, c2, a):
     return tuple(int(c1[i] * (1 - a) + c2[i] * a) for i in range(3))
 
 
+# ---------------------------------------------------------------- cockpit drawing helpers
+def chamfer(surf, color, rect, width=0, border_radius=4):
+    """Rectangle with the top-left and bottom-right corners cut at 45 degrees (replaces rounded rects)."""
+    r = pygame.Rect(rect)
+    c = min(border_radius + 3, r.h // 2, r.w // 2)
+    if c <= 1:
+        pygame.draw.rect(surf, color, r, width)
+        return
+    pts = [(r.x + c, r.y), (r.right - 1, r.y), (r.right - 1, r.bottom - 1 - c),
+           (r.right - 1 - c, r.bottom - 1), (r.x, r.bottom - 1), (r.x, r.y + c)]
+    pygame.draw.polygon(surf, color, pts, width)
+
+
+def brackets(surf, color, rect, n=8, w=2):
+    """Corner brackets around a rect - the cockpit-style 'selected' marker."""
+    x0, y0, x1, y1 = rect.left, rect.top, rect.right - 1, rect.bottom - 1
+    for cx, cy, dx, dy in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
+        pygame.draw.line(surf, color, (cx, cy), (cx + dx * n, cy), w)
+        pygame.draw.line(surf, color, (cx, cy), (cx, cy + dy * n), w)
+
+
+# Soft glow: things that should glow are collected while drawing, then blurred and added on top.
+GLOWS = []
+NO_GLOW = (BAR_GRAY,)
+
+
+def add_glow(surf, rect, color, strength=0.5):
+    r = pygame.Rect(rect).clip(surf.get_clip())
+    if r.w > 0 and r.h > 0:
+        GLOWS.append((r, color, strength))
+
+
+_GLOW_CACHE = {}
+GLOW_MARGIN = 24  # how far the glow spreads (px)
+
+
+def _glow_sprite(w, h, color, scale=8, radius=2):
+    """A blurred halo for a w x h rect, made small and scaled up (cheap), cached by size and color."""
+    w, h = max(4, (w + 3) // 4 * 4), max(4, (h + 3) // 4 * 4)  # quantize so moving bars hit the cache
+    key = (w, h, color)
+    spr = _GLOW_CACHE.get(key)
+    if spr is None:
+        m = GLOW_MARGIN
+        small = pygame.Surface(((w + 2 * m) // scale + 1, (h + 2 * m) // scale + 1))
+        small.fill(color, pygame.Rect(m // scale, m // scale, max(1, w // scale), max(1, h // scale)))
+        small = pygame.transform.gaussian_blur(small, radius)
+        spr = pygame.transform.smoothscale(small, (small.get_width() * scale, small.get_height() * scale))
+        if len(_GLOW_CACHE) > 2000:
+            _GLOW_CACHE.clear()
+        _GLOW_CACHE[key] = spr
+    return spr
+
+
+def apply_glow(screen):
+    for r, color, strength in GLOWS:
+        c = tuple(min(255, int(ch * strength)) for ch in color)
+        screen.blit(_glow_sprite(r.w, r.h, c), (r.x - GLOW_MARGIN, r.y - GLOW_MARGIN),
+                    special_flags=pygame.BLEND_RGB_ADD)
+
+
+SEG = 5  # bar segment width (px)
+
+
+def _segments(surf, rect, fill):
+    """Cuts the filled part of a bar into segments, like a power meter."""
+    start = rect.x + ((fill.x - rect.x) // SEG + 1) * SEG - 1
+    for x in range(start, fill.right, SEG):
+        pygame.draw.line(surf, BAR_BG, (x, fill.y), (x, fill.bottom - 1))
+
+
+def _ticks(surf, rect, center=True):
+    for f in (0.0, 0.25, 0.5, 0.75, 1.0):
+        x = rect.x + int(f * (rect.w - 1))
+        pygame.draw.line(surf, TICK, (x, rect.bottom + 1), (x, rect.bottom + (3 if f in (0.0, 0.5, 1.0) else 2)))
+
+
 def draw_bar(surf, rect, v, color):
-    pygame.draw.rect(surf, BAR_BG, rect, border_radius=3)
+    pygame.draw.rect(surf, BAR_BG, rect)
     cx = rect.x + rect.w // 2
     w = int(abs(v) * rect.w / 2)
-    pygame.draw.rect(surf, color, pygame.Rect(cx if v >= 0 else cx - w, rect.y, w, rect.h), border_radius=3)
+    fill = pygame.Rect(cx if v >= 0 else cx - w, rect.y, w, rect.h)
+    if w > 0:
+        pygame.draw.rect(surf, color, fill)
+        _segments(surf, rect, fill)
+        if color not in NO_GLOW:
+            add_glow(surf, fill, color)
+    _ticks(surf, rect)
     pygame.draw.line(surf, DIM, (cx, rect.y - 2), (cx, rect.bottom + 1))
 
 
 def draw_bar01(surf, rect, v, color):
-    pygame.draw.rect(surf, BAR_BG, rect, border_radius=3)
-    pygame.draw.rect(surf, color, pygame.Rect(rect.x, rect.y, int(v * rect.w), rect.h), border_radius=3)
+    pygame.draw.rect(surf, BAR_BG, rect)
+    fill = pygame.Rect(rect.x, rect.y, int(v * rect.w), rect.h)
+    if fill.w > 0:
+        pygame.draw.rect(surf, color, fill)
+        _segments(surf, rect, fill)
+        if color not in NO_GLOW:
+            add_glow(surf, fill, color)
+    _ticks(surf, rect)
 
 
 APP_ID = "JoystickMapper.Editor"
 ICON_SVG = os.path.join(HERE, "Icon.svg")
+
+
+def load_font(files, size):
+    """Loads a font file from the Windows font folder by name. (pygame's lookup by family name
+    picks Segoe UI *Light* for "segoeui", which is hard to read.)"""
+    folder = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Fonts")
+    for name in files:
+        path = os.path.join(folder, name)
+        if os.path.exists(path):
+            try:
+                return pygame.font.Font(path, size)
+            except (OSError, pygame.error):
+                pass
+    return pygame.font.SysFont("arial", size)
 
 
 def set_taskbar_identity():
@@ -117,9 +225,13 @@ class App:
             pygame.display.set_icon(icon)  # title bar + taskbar
         self.screen = pygame.display.set_mode((1400, 880), pygame.RESIZABLE)
         pygame.display.set_caption("Joystick Mapper")
-        self.font = pygame.font.SysFont("segoeui,arial", 16)
-        self.small = pygame.font.SysFont("segoeui,arial", 14)
-        self.big = pygame.font.SysFont("segoeui,arial", 19, bold=True)
+        # Segoe UI (Windows' own UI font) for readability, Semibold for headings
+        self.font = load_font(("segoeui.ttf",), 16)
+        self.small = load_font(("segoeui.ttf",), 14)
+        self.big = load_font(("seguisb.ttf", "segoeui.ttf"), 19)
+        self.bold = load_font(("seguisb.ttf", "segoeui.ttf"), 16)
+        self._text_cache = {}
+        self._fit_cache = {}
         self.dirty = False
         self.confirm_quit = False
         try:
@@ -602,20 +714,63 @@ class App:
         self.changed(msg)
 
     # ------------------------------------------------------------ drawing helpers
+    def rendered(self, font, s, color):
+        """Text surfaces are cached: most labels are the same every frame, and rendering is the slow part."""
+        key = (id(font), s, color)
+        surf = self._text_cache.get(key)
+        if surf is None:
+            if len(self._text_cache) > 4000:
+                self._text_cache.clear()
+            surf = self._text_cache[key] = font.render(s, True, color)
+        return surf
+
     def text(self, s, pos, font=None, color=TEXT, max_w=None):
         font = font or self.font
-        if max_w is not None and font.size(s)[0] > max_w:
-            while s and font.size(s + "...")[0] > max_w:
-                s = s[:-1]
-            s += "..."
-        surf = font.render(s, True, color)
+        if max_w is not None:
+            key = (id(font), s, max_w)
+            short = self._fit_cache.get(key)
+            if short is None:
+                short = s
+                if font.size(short)[0] > max_w:
+                    while short and font.size(short + "...")[0] > max_w:
+                        short = short[:-1]
+                    short += "..."
+                if len(self._fit_cache) > 4000:
+                    self._fit_cache.clear()
+                self._fit_cache[key] = short
+            s = short
+        surf = self.rendered(font, s, color)
         self.screen.blit(surf, pos)
         return surf.get_width()
 
+    def is_selected(self, src):
+        return self.selected is not None and input_key(src) == input_key(self.selected)
+
+    def source_label(self, src, rect, prefix, tx, max_w, dy=4):
+        """Name of one mapped input on the right; teal and highlighted if it is the selected input."""
+        color = TEXT
+        if self.is_selected(src):
+            chamfer(self.screen, SELECT_BG, rect, border_radius=3)
+            pygame.draw.rect(self.screen, SELECT, pygame.Rect(rect.x, rect.y + 3, 3, rect.h - 6))
+            add_glow(self.screen, rect, SELECT, 0.10)
+            color = SELECT
+        self.text(prefix + self.describe(src), (tx, rect.y + dy), self.small, color, max_w=max_w)
+
+    def section(self, title, x0, w, y):
+        """Section heading: orange caps with a thin rule to the right edge."""
+        tw = self.text(title.upper(), (x0, y), self.big, ACCENT)
+        pygame.draw.line(self.screen, CARD_EDGE, (x0 + tw + 12, y + 12), (x0 + w, y + 12))
+
     def button(self, rect, label, on_click, enabled=True, active=False, clip=None, color=None):
         bg = color or (BUTTON_ACTIVE if active else (BUTTON if enabled else DISABLED))
-        pygame.draw.rect(self.screen, bg, rect, border_radius=5)
-        surf = self.small.render(label, True, TEXT if enabled else DIM)
+        chamfer(self.screen, bg, rect, border_radius=4)
+        if active and not color:
+            chamfer(self.screen, ACCENT, rect, 1, border_radius=4)
+            add_glow(self.screen, rect, ACCENT, 0.22)
+        if color == SELECT_BTN and enabled:
+            chamfer(self.screen, SELECT, rect, 1, border_radius=4)
+            add_glow(self.screen, rect, SELECT, 0.2)
+        surf = self.rendered(self.small, label, TEXT if enabled else DIM)
         self.screen.blit(surf, surf.get_rect(center=rect.center))
         if enabled:
             r = rect.clip(clip) if clip else rect
@@ -641,7 +796,7 @@ class App:
 
         for dev in self.inputs.ordered():
             title = dev.id if dev.connected else f"{dev.id}  ({dev.error})"
-            self.text(title, (16, y + 4), self.font, TEXT if dev.connected else WARN, max_w=lw - 260)
+            self.text(title, (16, y + 3), self.bold, ACCENT if dev.connected else WARN, max_w=lw - 260)
             head = pygame.Rect(10, y, lw - 250, ROW_H).clip(area)
             if head.w > 0 and head.h > 0:
                 self.rhits.append((head, lambda pos, d=dev.id: self.open_input_menu(d, pos)))
@@ -660,17 +815,18 @@ class App:
                 age = now - self.touch(key, v, now)
                 glow = max(0.0, 1 - age / GLOW)
                 row = pygame.Rect(10, y, lw - 20, ROW_H - 3)
-                pygame.draw.rect(s, blend(ROW, HOT_BG, glow), row, border_radius=4)
+                chamfer(s, blend(ROW, HOT_BG, glow), row, border_radius=3)
                 if key == sel:
-                    pygame.draw.rect(s, ACCENT, row, 2, border_radius=4)
+                    brackets(s, SELECT, row.inflate(4, 2))
+                    add_glow(s, row, SELECT, 0.16)
                 self.text(dev.axis_label(i), (row.x + 10, row.y + 4), self.small, max_w=56)
                 if self.inputs.calibration(dev.id, i):
                     self.text("cal", (row.x + 66, row.y + 4), self.small, ACCENT)
                 bar = pygame.Rect(row.x + 96, row.y + 8, row.w - 330, row.h - 16)
-                draw_bar(s, bar, v, HOT if glow > 0 else ACCENT)
+                draw_bar(s, bar, v, HOT if glow > 0 else (SELECT if key == sel else ACCENT))
                 self.text(f"{v:+.2f}", (bar.right + 10, row.y + 4), self.small, DIM)
                 if key in mapped:
-                    self.text(", ".join(mapped[key]), (bar.right + 62, row.y + 4), self.small, GOOD,
+                    self.text(", ".join(mapped[key]), (bar.right + 62, row.y + 4), self.small, TEXT,
                               max_w=row.right - bar.right - 70)
                 self.click_area(row, lambda s_=src: self.select(s_), area)
                 r = row.clip(area)
@@ -705,10 +861,13 @@ class App:
                     bg = blend(MAPPED_BG, HOT_BG, max(0.0, 1 - age / GLOW))
                 else:
                     bg = blend(ROW, HOT_BG, max(0.0, 1 - age / GLOW))
-                pygame.draw.rect(s, bg, rect, border_radius=4)
+                chamfer(s, bg, rect, border_radius=3)
+                if active:
+                    add_glow(s, rect, HOT, 0.45)
                 if key == sel:
-                    pygame.draw.rect(s, ACCENT, rect, 2, border_radius=4)
-                surf = self.small.render(label, True, BG if active else TEXT)
+                    brackets(s, SELECT, rect.inflate(4, 4), n=6)
+                    add_glow(s, rect, SELECT, 0.25)
+                surf = self.rendered(self.small, label, BG if active else TEXT)
                 s.blit(surf, surf.get_rect(center=rect.center))
                 self.click_area(rect, lambda s_=src: self.select(s_), area)
                 x += w + 4
@@ -732,6 +891,7 @@ class App:
         self.max_scroll["l"] = max(0, y + self.scroll["l"] - H + 10)
         self.scroll["l"] = min(self.scroll["l"], self.max_scroll["l"])
         s.set_clip(None)
+        pygame.draw.line(s, CARD_EDGE, (lw - 1, 0), (lw - 1, H))  # divider between inputs and outputs
 
     # ------------------------------------------------------------ right: vJoy
     def draw_outputs(self, now):
@@ -766,12 +926,12 @@ class App:
                 pygame.draw.circle(s, {"ok": GOOD, "error": WARN}.get(state, DIM), (r.right - 9, r.y + 8), 4)
             tx += 86
         self.button(pygame.Rect(x0 + w - 130, y, 130, 30), "Output: ON" if self.out.enabled else "Output: OFF",
-                    self.toggle_output, color=(40, 110, 60) if self.out.enabled else (110, 50, 45))
+                    self.toggle_output, color=(36, 80, 46) if self.out.enabled else (92, 42, 38))
         y += 38
         off = self.is_disabled(self.kind, self.vid)
         self.button(pygame.Rect(x0 + w - 170, y - 3, 170, 24),
                     f"{self.target_name()}: " + ("disabled" if off else "enabled"), self.toggle_target_enabled,
-                    color=(110, 50, 45) if off else None)
+                    color=(92, 42, 38) if off else None)
         if self.kind == "xbox":
             state, msg = self.xout.status(self.vid)
             self.text(f"Xbox {self.vid} (XInput): {msg}   |   2 sticks, 2 triggers, 10 buttons, D-pad", (x0, y),
@@ -795,12 +955,12 @@ class App:
 
         # selected input
         sel_h = 96 if self.selected and self.selected["kind"] in ("button", "hatdir") else 60
-        pygame.draw.rect(s, PANEL, (x0 - 6, y - 4, w + 12, sel_h), border_radius=6)
+        chamfer(s, PANEL, (x0 - 6, y - 4, w + 12, sel_h), border_radius=6)
         if self.selected is None:
             self.text("Select an input on the left.", (x0 + 4, y + 4), self.font, DIM)
         else:
             sel = self.selected
-            self.text("Selected:  " + self.describe(sel), (x0 + 4, y + 2), self.font, ACCENT, max_w=w - 8)
+            self.text("Selected:  " + self.describe(sel), (x0 + 4, y + 2), self.font, SELECT, max_w=w - 8)
             yy = y + 30
             if sel["kind"] == "axis":
                 self.text("Click  + Add  next to an output axis below (inputs on one axis are added together).",
@@ -817,7 +977,8 @@ class App:
                 self.text(str(self.btn_target), (bx + 44, yy + 26), self.font, WARN if over else TEXT)
                 self.button(pygame.Rect(bx + 80, yy + 22, 30, 28), "+",
                             lambda: setattr(self, "btn_target", self.btn_target + 1))
-                self.button(pygame.Rect(bx + 120, yy + 22, 90, 28), "Map", self.add_button, enabled=not over)
+                self.button(pygame.Rect(bx + 120, yy + 22, 90, 28), "Map", self.add_button, enabled=not over,
+                            color=None if over else SELECT_BTN)
                 used = self.btn_target in self.used_buttons(self.vid)
                 note = f"vJoy {self.vid} has only {limit} buttons" if over else \
                     ("already used - both will press it" if used else "free")
@@ -834,7 +995,7 @@ class App:
         live = self.outputs.get(self.vid, {"axes": {}, "buttons": {}, "povs": {}})
 
         def heading(t, yy):
-            self.text(t, (x0, yy), self.big)
+            self.section(t, x0, w, yy)
             return yy + 38
 
         yy = heading(f"Axes on vJoy {self.vid}", yy)
@@ -865,7 +1026,7 @@ class App:
                                  pov=True, missing=n > n_povs)
             for i, src in enumerate(srcs):
                 self.card_separator(cx, cw, yy)
-                self.text("+ " + self.describe(src), (cx + 16, yy + 2), self.small, max_w=cw - 100)
+                self.source_label(src, pygame.Rect(cx + 4, yy - 2, cw - 80, 26), "+ ", cx + 16, cw - 100)
                 self.button(pygame.Rect(cx + cw - 70, yy, 70, 22), "Remove",
                             lambda k=str(n), i=i: self.remove("povs", k, i), clip=area)
                 yy += 28
@@ -881,10 +1042,12 @@ class App:
             on = live["buttons"].get(n, False)
             for i, src in enumerate(srcs):
                 r = pygame.Rect(x0, yy, 46, 24)
-                pygame.draw.rect(s, HOT if on else (WARN if n > limit else ROW), r, border_radius=4)
-                lab = self.small.render(f"B{n}", True, BG if on else TEXT)
+                chamfer(s, HOT if on else (WARN if n > limit else ROW), r, border_radius=3)
+                if on:
+                    add_glow(s, r, HOT, 0.45)
+                lab = self.rendered(self.small, f"B{n}", BG if on else TEXT)
                 s.blit(lab, lab.get_rect(center=r.center))
-                self.text("<-  " + self.describe(src), (x0 + 56, yy + 3), self.small, max_w=w - 140)
+                self.source_label(src, pygame.Rect(x0 + 50, yy, w - 128, 24), "<-  ", x0 + 56, w - 140, dy=3)
                 self.button(pygame.Rect(x0 + w - 70, yy, 70, 24), "Remove",
                             lambda k=str(n), i=i: self.remove("buttons", k, i), clip=area)
                 yy += 28
@@ -909,12 +1072,14 @@ class App:
             sel = self.selected
             has_sel = sel is not None and any(input_key(x) == input_key(sel) for x in srcs)
             # stripe: blue = selected input is on this output, gray = has inputs, dark = empty
-            stripe_color = ACCENT if has_sel else (BAR_GRAY if srcs else CARD_EDGE)
-            pygame.draw.rect(self.screen, CARD, r, border_radius=8)
-            pygame.draw.rect(self.screen, ACCENT if has_sel else CARD_EDGE, r, 1, border_radius=8)
-            stripe = pygame.Rect(r.x, r.y, 5, r.h)
-            pygame.draw.rect(self.screen, stripe_color, stripe,
-                             border_top_left_radius=8, border_bottom_left_radius=8)
+            stripe_color = SELECT if has_sel else (BAR_GRAY if srcs else CARD_EDGE)
+            chamfer(self.screen, CARD, r, border_radius=8)
+            chamfer(self.screen, SELECT if has_sel else CARD_EDGE, r, 1, border_radius=8)
+            c = min(11, r.h // 2)  # the cut corner of the card
+            pygame.draw.rect(self.screen, stripe_color, pygame.Rect(r.x, r.y + c, 4, r.h - c))
+            pygame.draw.line(self.screen, stripe_color, (r.x, r.y + c), (r.x + c, r.y), 3)
+            if has_sel:
+                add_glow(self.screen, pygame.Rect(r.x, r.y, 4, r.h), SELECT, 0.5)
         return x0 + 8, w - 14
 
     def card_separator(self, cx, cw, yy):
@@ -932,7 +1097,7 @@ class App:
         sending = (self.out if self.kind == "vjoy" else self.xout).status(self.vid)[0] == "ok"
         bar_color = GOOD if (sending and srcs and not missing) else BAR_GRAY
         if ok and not already:  # tint rows the selected input can be added to
-            pygame.draw.rect(s, (36, 46, 66), pygame.Rect(x0 - 4, yy - 2, w + 8, 28), border_radius=4)
+            chamfer(s, ADD_TINT, pygame.Rect(x0 - 4, yy - 2, w + 8, 28), border_radius=3)
         self.text(label, (x0, yy + 2), self.font, WARN if missing else (TEXT if srcs else DIM))
         bar = pygame.Rect(x0 + 62, yy + 8, w - 62 - 150, 12)
         if pov:
@@ -943,21 +1108,21 @@ class App:
             self.text(f"{v:+.2f}", (bar.right + 8, yy + 3), self.small, DIM)
         if ok:
             self.button(pygame.Rect(x0 + w - 78, yy, 78, 24), "Added" if already else "+ Add", add_fn,
-                        enabled=not already, clip=area)
+                        enabled=not already, clip=area, color=None if already else SELECT_BTN)
         elif missing:
             self.text("not on this vJoy", (x0 + w - 110, yy + 3), self.small, WARN)
         return yy + 30
 
     def axis_source_rows(self, src, x0, w, yy, area, remove_fn, trigger=False):
         """Two rows for one input on an axis: its name, then its settings. Returns the new y."""
-        self.text("+ " + self.describe(src), (x0 + 16, yy + 2), self.small, max_w=w - 100)
+        self.source_label(src, pygame.Rect(x0 + 4, yy - 2, w - 80, 26), "+ ", x0 + 16, w - 100)
         self.button(pygame.Rect(x0 + w - 70, yy, 70, 22), "Remove", remove_fn, clip=area)
         yy += 26
         x = x0 + 16
         specs = [
             (74, "Inverted" if src.get("invert") else "Invert", lambda s_=src: self.toggle_invert(s_),
              bool(src.get("invert"))),
-            (100, "Curve: " + curve_label(src.get("curve")), lambda s_=src: self.cycle_curve(s_), False),
+            (126, "Curve: " + curve_label(src.get("curve")), lambda s_=src: self.cycle_curve(s_), False),
             (70, f"DZ {int(src.get('deadzone', 0) * 100)}%", lambda s_=src: self.cycle_deadzone(s_), False),
             (92, IN_RANGE_LABELS.get(src.get("range", "full"), "In: full"), lambda s_=src: self.cycle_range(s_),
              src.get("range", "full") != "full"),
@@ -977,12 +1142,12 @@ class App:
 
         # selected input
         sel_h = 136 if self.selected and self.selected["kind"] in ("button", "hatdir") else 60
-        pygame.draw.rect(s, PANEL, (x0 - 6, y - 4, w + 12, sel_h), border_radius=6)
+        chamfer(s, PANEL, (x0 - 6, y - 4, w + 12, sel_h), border_radius=6)
         if self.selected is None:
             self.text("Select an input on the left.", (x0 + 4, y + 4), self.font, DIM)
         else:
             sel = self.selected
-            self.text("Selected:  " + self.describe(sel), (x0 + 4, y + 2), self.font, ACCENT, max_w=w - 8)
+            self.text("Selected:  " + self.describe(sel), (x0 + 4, y + 2), self.font, SELECT, max_w=w - 8)
             yy = y + 30
             if sel["kind"] == "axis":
                 self.text("Click  + Add  next to a stick axis or trigger below (stick inputs are added together).",
@@ -995,7 +1160,9 @@ class App:
                 bw = (w - (per_row - 1) * 6) // per_row
                 for k, b in enumerate(XBOX_BUTTONS):
                     r = pygame.Rect(x0 + (k % per_row) * (bw + 6), yy + 22 + (k // per_row) * 34, bw, 28)
-                    self.button(r, b, lambda b=b: self.add_xbox_button(b))
+                    on_it = any(input_key(x) == input_key(sel) for x in self.target_out()["buttons"].get(b, []))
+                    self.button(r, b, lambda b=b: self.add_xbox_button(b), active=on_it,
+                                color=None if on_it else SELECT_BTN)
         y += sel_h + 8
 
         # mapping list
@@ -1006,7 +1173,7 @@ class App:
         out = self.cfg.get("xbox", {}).get(str(self.vid), {"axes": {}, "buttons": {}, "povs": {}})
         live = self.xbox_outputs.get(self.vid, {"axes": {}, "buttons": {}})
 
-        self.text(f"Sticks and triggers on {name}", (x0, yy), self.big)
+        self.section(f"Sticks and triggers on {name}", x0, w, yy)
         yy += 38
         for a in XBOX_AXES:
             srcs = out["axes"].get(a, [])
@@ -1020,7 +1187,7 @@ class App:
                                            trigger=trig)
             yy += 14
 
-        self.text("D-pad", (x0, yy + 6), self.big)
+        self.section("D-pad", x0, w, yy + 6)
         yy += 44
         dpad = out["povs"].get("dpad", [])
         b = live["buttons"]
@@ -1031,13 +1198,13 @@ class App:
                              pov=True)
         for i, src in enumerate(dpad):
             self.card_separator(cx, cw, yy)
-            self.text("+ " + self.describe(src), (cx + 16, yy + 2), self.small, max_w=cw - 100)
+            self.source_label(src, pygame.Rect(cx + 4, yy - 2, cw - 80, 26), "+ ", cx + 16, cw - 100)
             self.button(pygame.Rect(cx + cw - 70, yy, 70, 22), "Remove",
                         lambda i=i: self.remove("povs", "dpad", i), clip=area)
             yy += 28
         yy += 10
 
-        self.text("Buttons", (x0, yy + 6), self.big)
+        self.section("Buttons", x0, w, yy + 6)
         yy += 34
         if not any(out["buttons"].values()):
             self.text("none", (x0, yy), self.small, DIM)
@@ -1046,10 +1213,12 @@ class App:
             on = live["buttons"].get(b, False)
             for i, src in enumerate(out["buttons"].get(b, [])):
                 r = pygame.Rect(x0, yy, 64, 24)
-                pygame.draw.rect(s, HOT if on else ROW, r, border_radius=4)
-                lab = self.small.render(b, True, BG if on else TEXT)
+                chamfer(s, HOT if on else ROW, r, border_radius=3)
+                if on:
+                    add_glow(s, r, HOT, 0.45)
+                lab = self.rendered(self.small, b, BG if on else TEXT)
                 s.blit(lab, lab.get_rect(center=r.center))
-                self.text("<-  " + self.describe(src), (x0 + 74, yy + 3), self.small, max_w=w - 160)
+                self.source_label(src, pygame.Rect(x0 + 68, yy, w - 146, 24), "<-  ", x0 + 74, w - 160, dy=3)
                 self.button(pygame.Rect(x0 + w - 70, yy, 70, 24), "Remove",
                             lambda b=b, i=i: self.remove("buttons", b, i), clip=area)
                 yy += 28
@@ -1083,8 +1252,8 @@ class App:
             self.menu = None
         self.hits.append((pygame.Rect(0, 0, W, H), close))  # click anywhere else closes the menu
         box = pygame.Rect(x, y, mw, mh)
-        pygame.draw.rect(s, CARD, box, border_radius=6)
-        pygame.draw.rect(s, CARD_EDGE, box, 1, border_radius=6)
+        chamfer(s, CARD, box, border_radius=6)
+        chamfer(s, CARD_EDGE, box, 1, border_radius=6)
         if title:
             self.text(title, (x + 14, y + 8), self.small, DIM, max_w=mw - 24)
             pygame.draw.line(s, CARD_LINE, (x + 6, y + th + 3), (x + mw - 7, y + th + 3))
@@ -1092,7 +1261,7 @@ class App:
         for n, (label, fn, enabled) in enumerate(items):
             r = pygame.Rect(x + 4, y + 4 + th + n * ih, mw - 8, ih)
             if enabled and r.collidepoint(mouse):
-                pygame.draw.rect(s, BUTTON_ACTIVE, r, border_radius=4)
+                chamfer(s, BUTTON_ACTIVE, r, border_radius=4)
             self.text(label, (r.x + 10, r.y + 5), self.small,
                       (WARN if label == "Delete" else TEXT) if enabled else DIM)
             if enabled:
@@ -1109,8 +1278,8 @@ class App:
         s.blit(dim, (0, 0))
         dw, dh = 600, 330
         box = pygame.Rect((W - dw) // 2, (H - dh) // 2, dw, dh)
-        pygame.draw.rect(s, PANEL, box, border_radius=8)
-        pygame.draw.rect(s, CARD_EDGE, box, 1, border_radius=8)
+        chamfer(s, PANEL, box, border_radius=8)
+        chamfer(s, CARD_EDGE, box, 1, border_radius=8)
         x, y, iw = box.x + 20, box.y + 16, dw - 40
         self.text("Calibrate " + self.describe(c["src"]), (x, y), self.big, max_w=iw)
         y += 34
@@ -1163,7 +1332,7 @@ class App:
             self.text(c["msg"], (x, y), self.small, WARN, max_w=iw)
         self.button(pygame.Rect(box.right - 240, box.bottom - 50, 100, bh), "Cancel", self.calib_cancel)
         self.button(pygame.Rect(box.right - 130, box.bottom - 50, 110, bh), "Apply", self.calib_apply,
-                    color=(40, 110, 60) if cal else None)
+                    color=BUTTON_ACTIVE if cal else None)
 
     def set_vid(self, vid, kind="vjoy"):
         self.kind = kind
@@ -1176,9 +1345,11 @@ class App:
     def draw_frame(self, now):
         self.hits = []
         self.rhits = []
+        GLOWS.clear()
         self.screen.fill(BG)
         self.draw_inputs(now)
         self.draw_outputs(now)
+        apply_glow(self.screen)
         self.draw_overlay()
 
     def run(self, max_frames=None):

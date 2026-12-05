@@ -58,7 +58,9 @@ The icon turns gray while nothing is being sent. Errors such as "in use by anoth
 1. On the left, move or press something on a device. That input lights up. Click it to select it.
 2. On the right, pick a tab: **vJoy 1, vJoy 2, …** or **Xbox 1, …**
 3. Map the selected input:
-   - **Axes and hats:** every output axis, POV hat and the D-pad is a card with a live bar. Click **+ Add** on the one you want. The outputs the selected input is already on are framed in blue.
+   - **Axes and hats:** every output axis, POV hat and the D-pad is a card with a live bar. Click **+ Add** on the one you want.
+
+The selected input is shown in **blue** everywhere: its row on the left, the **+ Add** / **Map** buttons that would add it, the cards it's already on, and its own mapping rows inside those cards.
    - **Buttons and hat directions:** choose the target button in the panel at the top.
 4. Adjust each mapped input: **Invert**, **Curve**, **DZ** (deadzone), **In** and **Out**.
 5. Click **Save**. Your mapping is stored in `mapper_config.json` in this folder.
