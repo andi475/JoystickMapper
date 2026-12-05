@@ -61,7 +61,6 @@ BUTTON_ACTIVE = (84, 84, 90)    # active/selected button backgrounds
 HOT = (255, 255, 255)           # white: input that is moving / pressed
 BAR_IN = (176, 176, 181)        # input bars at rest
 BAR_IN_HOT = (222, 222, 227)    # input bars while moving: softer than pure white
-HOT_BG = (66, 66, 71)
 MAPPED_BG = (48, 48, 53)        # button cells that are mapped somewhere
 BAR_GRAY = (96, 96, 101)        # output preview bars by default
 CARD = (24, 24, 26)             # background of one output's group on the right
@@ -986,12 +985,12 @@ class App:
                 row = pygame.Rect(10, y, lw - 20, ROW_H - 3)
                 is_sel = key == sel  # the selected input stays blue, also while it moves
                 if is_sel:  # blue fill, outline and stripe: clearly the one being mapped
-                    chamfer(s, blend(SELECT_BG, SELECT_BTN, glow), row, border_radius=3)
+                    chamfer(s, SELECT_BG, row, border_radius=3)
                     chamfer(s, SELECT, row, 1, border_radius=3)
                     pygame.draw.rect(s, SELECT, pygame.Rect(row.x + 1, row.y + 4, 4, row.h - 8))
                     add_glow(s, row, SELECT, 0.35)
                 else:
-                    chamfer(s, blend(ROW, HOT_BG, glow), row, border_radius=3)
+                    chamfer(s, ROW, row, border_radius=3)  # no flash when it moves, only the bar shows it
                 self.text(dev.axis_label(i), (row.x + 10, row.y + 4), self.small, HOT if is_sel else TEXT, max_w=56)
                 if self.inputs.calibration(dev.id, i):
                     self.text("cal", (row.x + 66, row.y + 4), self.small, ACCENT)
@@ -1020,18 +1019,18 @@ class App:
                     y += 30
                 key = input_key(src)
                 active = bool(self.inputs.read(src))
-                age = now - self.touch(key, active, now)
+                self.touch(key, active, now)
                 rect = pygame.Rect(x, y, w, 26)
                 is_sel = key == sel  # the selected input stays blue, also while pressed
                 hot = SELECT if is_sel else HOT
                 if active:
                     bg = hot
                 elif is_sel:
-                    bg = blend(SELECT_BTN, (52, 92, 146), max(0.0, 1 - age / GLOW))
+                    bg = SELECT_BTN
                 elif key in here:  # mapped on the current tab
-                    bg = blend(MAPPED_BG, HOT_BG, max(0.0, 1 - age / GLOW))
+                    bg = MAPPED_BG
                 else:
-                    bg = blend(ROW, HOT_BG, max(0.0, 1 - age / GLOW))
+                    bg = ROW
                 chamfer(s, bg, rect, border_radius=3)
                 if active:
                     add_glow(s, rect, hot, 0.45)
