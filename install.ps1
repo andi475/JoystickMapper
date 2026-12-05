@@ -9,22 +9,54 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 function Write-Step($text) { Write-Host "`n== $text" -ForegroundColor Cyan }
 
-function Find-Python {
-    # Prefer the py launcher, then python.exe (but not the Microsoft Store placeholder).
-    $candidates = @()
+# Python version the installer offers to install when no suitable one is found.
+$RecommendedPython = '3.14'
+
+function Get-PythonInfo($exe, $extra = @()) {
+    try {
+        $out = & $exe @extra -c "import sys; print(sys.executable); print('%d.%d' % sys.version_info[:2])" 2>$null
+    } catch { return $null }
+    if ($LASTEXITCODE -eq 0 -and $out -and $out.Count -ge 2) {
+        return @{ Exe = $out[0].Trim(); Version = [version]$out[1].Trim() }
+    }
+    return $null
+}
+
+function Find-Pythons {
+    # Every installed Python 3.9+, newest first: all versions the py launcher knows, then python.exe
+    # on PATH (but not the Microsoft Store placeholder).
+    $found = @()
     $launcher = Get-Command py -ErrorAction SilentlyContinue
-    if ($launcher) { $candidates += , @($launcher.Source, '-3') }
-    $python = Get-Command python -ErrorAction SilentlyContinue
-    if ($python -and $python.Source -notmatch '\\WindowsApps\\') { $candidates += , @($python.Source) }
-    foreach ($c in $candidates) {
-        $exe = $c[0]
-        $extra = @($c | Select-Object -Skip 1)
-        try {
-            $out = & $exe @extra -c "import sys; print(sys.executable); print('%d.%d' % sys.version_info[:2])" 2>$null
-        } catch { continue }
-        if ($LASTEXITCODE -eq 0 -and $out -and $out.Count -ge 2) {
-            return @{ Exe = $out[0].Trim(); Version = [version]$out[1].Trim() }
+    if ($launcher) {
+        $found += Get-PythonInfo $launcher.Source @('-3')
+        foreach ($m in 20..9) { $found += Get-PythonInfo $launcher.Source @("-3.$m") }
+        foreach ($line in @(& $launcher.Source -0p 2>$null)) {
+            if ($line -match '([A-Za-z]:\\.*\.exe)\s*$') { $found += Get-PythonInfo $Matches[1] }
         }
+    }
+    $python = Get-Command python -ErrorAction SilentlyContinue
+    if ($python -and $python.Source -notmatch '\\WindowsApps\\') { $found += Get-PythonInfo $python.Source }
+    $seen = @{}
+    $found | Where-Object { $_ -and $_.Version -ge [version]'3.9' } |
+        Sort-Object { $_.Version } -Descending |
+        Where-Object { if ($seen[$_.Exe]) { $false } else { $seen[$_.Exe] = $true; $true } }
+}
+
+function Test-Packages($py) {
+    # True if pip finds ready-made packages (wheels) for this Python. Packages that would have to be
+    # compiled (that needs Visual C++ Build Tools) count as missing: brand-new Python versions often
+    # have no hidapi wheel yet.
+    $null = & $py.Exe -m pip install --dry-run --only-binary ':all:' --disable-pip-version-check -q `
+        -r (Join-Path $here 'requirements.txt') 2>&1
+    return $LASTEXITCODE -eq 0
+}
+
+function Select-Python {
+    $all = @(Find-Pythons)
+    foreach ($py in $all) {
+        Write-Host "Checking Python $($py.Version) ($($py.Exe))..."
+        if (Test-Packages $py) { return $py }
+        Write-Host "  Not all packages are available for Python $($py.Version) yet." -ForegroundColor Yellow
     }
     return $null
 }
@@ -32,21 +64,36 @@ function Find-Python {
 Write-Host "Joystick Mapper setup" -ForegroundColor Green
 
 Write-Step "Looking for Python"
-$py = Find-Python
+$py = Select-Python
 if (-not $py) {
-    Write-Host "Python 3 was not found." -ForegroundColor Red
-    Write-Host "Install it from https://www.python.org/downloads/windows/ (tick 'Add python.exe to PATH'),"
-    Write-Host "then run install.bat again."
-    exit 1
+    $launcher = Get-Command py -ErrorAction SilentlyContinue
+    $canInstall = $false
+    if ($launcher) {
+        # The Python install manager (the current python.org installer) can add versions with "py install".
+        $null = & $launcher.Source install --help 2>&1
+        $canInstall = $LASTEXITCODE -eq 0
+    }
+    if ($canInstall) {
+        Write-Host ""
+        Write-Host "No installed Python can run Joystick Mapper without compiling packages."
+        $answer = Read-Host "Install Python $RecommendedPython next to it now? [Y/n]"
+        if ($answer -notmatch '^(n|no|nein)$') {
+            & $launcher.Source install $RecommendedPython
+            $py = Select-Python
+        }
+    }
 }
-if ($py.Version -lt [version]'3.9') {
-    Write-Host "Python $($py.Version) is too old - please install Python 3.9 or newer." -ForegroundColor Red
+if (-not $py) {
+    Write-Host "No suitable Python was found." -ForegroundColor Red
+    Write-Host "Joystick Mapper needs Python 3.9 to $RecommendedPython. Very new versions may not have all packages yet."
+    Write-Host "Install Python $RecommendedPython from https://www.python.org/downloads/windows/ (tick 'Add python.exe to PATH'),"
+    Write-Host "then run install.bat again. It can stay installed next to your other Python versions."
     exit 1
 }
 Write-Host "Using $($py.Exe) (Python $($py.Version))"
 
 Write-Step "Installing Python packages"
-& $py.Exe -m pip install --disable-pip-version-check -r (Join-Path $here 'requirements.txt')
+& $py.Exe -m pip install --disable-pip-version-check --only-binary ':all:' -r (Join-Path $here 'requirements.txt')
 if ($LASTEXITCODE -ne 0) { Write-Host "Package installation failed (see above)." -ForegroundColor Red; exit 1 }
 
 if (-not $NoXbox) {

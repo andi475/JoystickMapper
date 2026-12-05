@@ -18,7 +18,7 @@ SpaceNavigator and any other game controller Windows sees.
 ## Requirements
 
 - Windows 10 or 11.
-- [Python 3.9 or newer](https://www.python.org/downloads/windows/). During setup, tick **"Add python.exe to PATH"**.
+- [Python 3.9 to 3.14](https://www.python.org/downloads/windows/). During setup, tick **"Add python.exe to PATH"**. Brand-new Python versions sometimes lack ready-made packages (for example `hidapi` for 3.15). The installer then uses an older Python you have, or offers to install 3.14 next to it.
 - **vJoy driver.** For Windows 10/11, use the signed build from
   [BrunnerInnovation/vJoy](https://github.com/BrunnerInnovation/vJoy/releases). Older fallback: [jshafer817/vJoy 2.1.9.1](https://github.com/jshafer817/vJoy/releases).
   After installing it, open **Configure vJoy** and enable device 1 (more if you like) with the axes and buttons you need.
