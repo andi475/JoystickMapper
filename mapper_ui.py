@@ -58,6 +58,8 @@ DIM = (136, 136, 141)
 ACCENT = (206, 206, 211)        # light gray: selection, headings, input bars
 BUTTON_ACTIVE = (84, 84, 90)    # active/selected button backgrounds
 HOT = (255, 255, 255)           # white: input that is moving / pressed
+BAR_IN = (176, 176, 181)        # input bars at rest
+BAR_IN_HOT = (222, 222, 227)    # input bars while moving: softer than pure white
 HOT_BG = (66, 66, 71)
 MAPPED_BG = (48, 48, 53)        # button cells that are mapped somewhere
 BAR_GRAY = (96, 96, 101)        # output preview bars by default
@@ -67,6 +69,7 @@ CARD_LINE = (42, 42, 45)        # separators inside a card
 BAR_BG = (8, 8, 9)
 TICK = (78, 78, 83)
 GOOD = (124, 204, 120)
+BAR_GOOD = (128, 180, 126)      # output bars while sent: a calmer green than the status text
 WARN = (236, 92, 80)
 MIN_W, MIN_H = 1140, 640  # smallest window: below that the columns would not fit
 COL_GAP = 48  # between the output overview and the details: the focus shape's joint runs here
@@ -164,8 +167,19 @@ def _ticks(surf, rect, center=True):
         pygame.draw.line(surf, TICK, (x, rect.bottom + 1), (x, rect.bottom + (3 if f in (0.0, 0.5, 1.0) else 2)))
 
 
+HINT = 0.09  # how strongly the empty part of a bar shows its active color
+
+
+def _track(surf, rect, color):
+    """Empty bar background with a faint, segmented tint of the color the bar has when active
+    (white for inputs, green for outputs)."""
+    hint = {BAR_IN: BAR_IN_HOT, BAR_GRAY: BAR_GOOD}.get(color, color)
+    pygame.draw.rect(surf, blend(BAR_BG, hint, HINT), rect)
+    _segments(surf, rect, rect)
+
+
 def draw_bar(surf, rect, v, color):
-    pygame.draw.rect(surf, BAR_BG, rect)
+    _track(surf, rect, color)
     cx = rect.x + rect.w // 2
     w = int(abs(v) * rect.w / 2)
     fill = pygame.Rect(cx if v >= 0 else cx - w, rect.y, w, rect.h)
@@ -179,7 +193,7 @@ def draw_bar(surf, rect, v, color):
 
 
 def draw_bar01(surf, rect, v, color):
-    pygame.draw.rect(surf, BAR_BG, rect)
+    _track(surf, rect, color)
     fill = pygame.Rect(rect.x, rect.y, int(v * rect.w), rect.h)
     if fill.w > 0:
         pygame.draw.rect(surf, color, fill)
@@ -863,7 +877,7 @@ class App:
         v = self.inputs.axis(dev, src["index"])
         t = self.track.get(input_key({"dev": src["dev"], "kind": "axis", "index": src["index"]}))
         moving = t is not None and time.monotonic() - t[1] < GLOW
-        draw_bar(self.screen, rect, v, HOT if moving else ACCENT)
+        draw_bar(self.screen, rect, v, BAR_IN_HOT if moving else BAR_IN)
 
     def select_frame(self, src, rect):
         """Subtle blue border around one mapped input (its name and its buttons) if it is the selected input."""
@@ -930,7 +944,9 @@ class App:
 
         for dev in self.inputs.ordered():
             title = dev.id if dev.connected else f"{dev.id}  ({dev.error})"
-            self.text(title, (16, y + 3), self.bold, ACCENT if dev.connected else WARN, max_w=lw - 260)
+            # A device that simply isn't plugged in (e.g. no SpaceNavigator) is no error: gray, not red.
+            color = ACCENT if dev.connected else (DIM if dev.error == "not found" else WARN)
+            self.text(title, (16, y + 3), self.bold, color, max_w=lw - 260)
             head = pygame.Rect(10, y, lw - 250, ROW_H).clip(area)
             if head.w > 0 and head.h > 0:
                 self.rhits.append((head, lambda pos, d=dev.id: self.open_input_menu(d, pos)))
@@ -961,7 +977,7 @@ class App:
                 if self.inputs.calibration(dev.id, i):
                     self.text("cal", (row.x + 66, row.y + 4), self.small, ACCENT)
                 bar = pygame.Rect(row.x + 96, row.y + 8, row.w - 330, row.h - 16)
-                draw_bar(s, bar, v, HOT if glow > 0 else ACCENT)  # input bars stay white, also when selected
+                draw_bar(s, bar, v, BAR_IN_HOT if glow > 0 else BAR_IN)  # input bars stay white, also when selected
                 self.text(f"{v:+.2f}", (bar.right + 10, row.y + 4), self.small, DIM)
                 if key in mapped:
                     self.text(", ".join(mapped[key]), (bar.right + 62, row.y + 4), self.small, TEXT,
@@ -1187,7 +1203,7 @@ class App:
                       HOT if v >= 0 else DIM)
         else:
             sending = (self.out if self.kind == "vjoy" else self.xout).status(self.vid)[0] == "ok"
-            color = GOOD if (sending and srcs and not missing) else BAR_GRAY
+            color = BAR_GOOD if (sending and srcs and not missing) else BAR_GRAY
             (draw_bar01 if trigger else draw_bar)(s, bar, v, color)
         if srcs:
             self.text(f"\u00d7{len(srcs)}", (bar.right + 8, yy + 4), self.small, DIM)  # number of inputs
@@ -1440,7 +1456,7 @@ class App:
         already = ok and has_sel
         # green = this output is really being sent right now (output on, device connected, inputs mapped)
         sending = (self.out if self.kind == "vjoy" else self.xout).status(self.vid)[0] == "ok"
-        bar_color = GOOD if (sending and srcs and not missing) else BAR_GRAY
+        bar_color = BAR_GOOD if (sending and srcs and not missing) else BAR_GRAY
         if ok and not already:  # tint rows the selected input can be added to
             chamfer(s, ADD_TINT, pygame.Rect(x0 - 4, yy - 2, w + 8, 28), border_radius=3)
         self.text(label, (x0, yy + 2), self.font, WARN if missing else (TEXT if srcs else DIM), max_w=90)
@@ -1609,7 +1625,7 @@ class App:
         scale = max(1.0, abs(c["min"]), abs(c["max"]), abs(v))
         self.text("Raw", (x, y + 2), self.small)
         bar = pygame.Rect(x + 70, y + 6, iw - 70, 14)
-        draw_bar(s, bar, max(-1.0, min(1.0, v / scale)), ACCENT)
+        draw_bar(s, bar, max(-1.0, min(1.0, v / scale)), BAR_IN)
 
         def mark(val, color):
             px = bar.x + int((val / scale + 1) / 2 * bar.w)
@@ -1628,7 +1644,7 @@ class App:
         self.text("Result", (x, y + 2), self.small)
         bar2 = pygame.Rect(x + 70, y + 6, iw - 140, 14)
         res = apply_calibration(v, cal) if cal else 0.0
-        draw_bar(s, bar2, res, GOOD if cal else BAR_GRAY)
+        draw_bar(s, bar2, res, BAR_GOOD if cal else BAR_GRAY)
         self.text(f"{res:+.2f}" if cal else "-", (bar2.right + 12, y + 2), self.small, DIM)
         y += 40
 
