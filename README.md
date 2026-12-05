@@ -54,6 +54,14 @@ If you move the folder later, run `install.bat` again so the shortcuts point to 
 
 Output bars are **green** while that output is actually being sent and **gray** otherwise.
 
+To switch off a single vJoy device or Xbox pad, open its tab and click **vJoy 1: enabled** (top right, under **Output**) so it reads **disabled**. Its mappings are kept, but nothing is sent and the device is released, so another program can use it. Disabled tabs are grayed out with a hollow dot. Click **Save** so **Joystick Mapper - Play** also skips it. The big **Output** button still switches everything off at once, but only for the editor window.
+
+### Deleting a device's configuration
+Right-click a device to delete its whole configuration. You are asked to confirm, and nothing is written to disk until you click **Save**.
+- **An output tab** (vJoy 1, Xbox 1, …) → **Delete configuration** removes every mapping of that output. The same menu can also open, enable or disable it.
+- **An input device's name** on the left → **Delete configuration** removes all of that device's mappings from every output, plus its calibration.
+- Devices that still have mappings but aren't plugged in are listed in red at the bottom of the left side, so you can delete them the same way.
+
 ### Calibrating an axis
 If an axis doesn't reach -1/+1 or isn't at 0 when you let go, right-click it on the left and choose **Calibrate...**
 1. Move the axis all the way to both ends a few times.
@@ -86,7 +94,7 @@ It doesn't import macros, modes or conditions. Check the axes afterwards: Gremli
 ## Troubleshooting
 
 - **First, run** `python check_setup.py`. It lists what's missing.
-- **A joystick doesn't appear in the editor:** HidHide is probably hiding it. In the HidHide configuration, add the `python.exe` that `check_setup.py` prints to **Applications**.
+- **A joystick doesn't appear in the editor:** HidHide is probably hiding it. In the HidHide configuration, add the `python.exe` that `check_setup.py` prints to **Applications**. Also the `pythonw.exe`.
 - **"in use by another program" on a vJoy tab:** Joystick Gremlin, or a second copy of the mapper (Play mode), is using that vJoy device. Only one program can feed a vJoy device at a time.
 - **The editor doesn't start:** an error message appears and is also written to `mapper_error.log`. To see all output, open a terminal in this folder and run `python mapper_ui.py`.
 - **The game sees inputs twice:** hide your real devices (and vJoy, if you only use the Xbox output) from the game with HidHide.
@@ -102,7 +110,7 @@ It doesn't import macros, modes or conditions. Check the axes afterwards: Gremli
 | `check_setup.py` | Setup diagnostics |
 | `Icon.svg` / `icon.ico` / `make_icon.py` | App icon. `make_icon.py` builds `icon.ico` for the shortcuts from the SVG. |
 | `install.bat` / `install.ps1` | Installer |
-| `mapper_config.json` | Your mappings (created when you save; not shared via git) |
+| `mapper_config.json` | mappings (created when you save; not shared via git) |
 
 ## License
 

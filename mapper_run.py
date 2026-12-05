@@ -18,11 +18,14 @@ def summary(cfg, inputs, out):
         n_axes = sum(1 for s in o["axes"].values() if s)
         n_btn = sum(1 for s in o["buttons"].values() if s)
         n_pov = sum(1 for s in o["povs"].values() if s)
-        print(f"  vJoy {vid}: {n_axes} axes, {n_btn} buttons, {n_pov} POV hats mapped")
+        off = "  (disabled - not sent)" if o.get("disabled") else ""
+        print(f"  vJoy {vid}: {n_axes} axes, {n_btn} buttons, {n_pov} POV hats mapped{off}")
     for pid, o in sorted(cfg.get("xbox", {}).items(), key=lambda kv: int(kv[0])):
         n_axes = sum(1 for s in o["axes"].values() if s)
         n_btn = sum(1 for s in o["buttons"].values() if s)
-        print(f"  Xbox {pid}: {n_axes} sticks/triggers, {n_btn} buttons, D-pad {'yes' if o['povs'].get('dpad') else 'no'}")
+        off = "  (disabled - not sent)" if o.get("disabled") else ""
+        print(f"  Xbox {pid}: {n_axes} sticks/triggers, {n_btn} buttons, "
+              f"D-pad {'yes' if o['povs'].get('dpad') else 'no'}{off}")
 
 
 def main():

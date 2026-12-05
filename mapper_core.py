@@ -417,13 +417,14 @@ def compute_outputs(cfg, inputs):
                     val = hat_to_pov(x, y)
                     break
             povs[int(n)] = val
-        result[int(vid)] = {"axes": axes, "buttons": buttons, "povs": povs}
+        result[int(vid)] = {"axes": axes, "buttons": buttons, "povs": povs, "disabled": bool(out.get("disabled"))}
     return result
 
 
 class VJoyOutput:
     def __init__(self):
         self.enabled = True
+        self.disabled = set()  # outputs switched off one by one ("disabled" in the config)
         self.devs = {}
         self.errors = {}
         self.retry_at = {}
@@ -479,6 +480,8 @@ class VJoyOutput:
             return "error", self.global_error
         if vid in self.devs:
             return "ok", "sending"
+        if vid in self.disabled:
+            return "off", "this output is disabled"
         if not self.enabled:
             return "off", "output switched off"
         if vid in self.errors:
@@ -549,6 +552,7 @@ class VJoyOutput:
 
     # ---- write
     def write(self, outputs):
+        self.disabled = {v for v, o in outputs.items() if o.get("disabled")}
         if not self.enabled or self.pyvjoy is None:
             return
         now = time.monotonic()
@@ -604,7 +608,7 @@ class VJoyOutput:
 
     @staticmethod
     def _has_any(out):
-        return bool(out["axes"] or out["buttons"] or out["povs"])
+        return not out.get("disabled") and bool(out["axes"] or out["buttons"] or out["povs"])
 
 
 # ---------------------------------------------------------------- Xbox 360 (XInput) output
@@ -637,7 +641,7 @@ def compute_xbox(cfg, inputs):
         if dpad[0] < 0:
             buttons["LEFT"] = True
         mapped = any(srcs for section in ("axes", "buttons", "povs") for srcs in out[section].values())
-        result[int(pid)] = {"axes": axes, "buttons": buttons, "mapped": mapped}
+        result[int(pid)] = {"axes": axes, "buttons": buttons, "mapped": mapped, "disabled": bool(out.get("disabled"))}
     return result
 
 
@@ -646,6 +650,7 @@ class XboxOutput:
 
     def __init__(self):
         self.enabled = True
+        self.disabled = set()
         self.pads = {}
         self.last = {}
         self.errors = {}
@@ -663,6 +668,8 @@ class XboxOutput:
             return "error", self.global_error
         if pid in self.pads:
             return "ok", "virtual Xbox controller plugged in"
+        if pid in self.disabled:
+            return "off", "this output is disabled"
         if not self.enabled:
             return "off", "output switched off"
         if pid in self.errors:
@@ -710,6 +717,7 @@ class XboxOutput:
             self._release(pid)
 
     def write(self, outputs):
+        self.disabled = {p for p, o in outputs.items() if o.get("disabled")}
         if not self.enabled or self.vg is None:
             return
         now = time.monotonic()
@@ -748,4 +756,4 @@ class XboxOutput:
 
     @staticmethod
     def _has_any(out):
-        return out.get("mapped", False)
+        return not out.get("disabled") and out.get("mapped", False)

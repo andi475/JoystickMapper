@@ -402,6 +402,60 @@ class App:
         src["deadzone"] = nxt
         self.changed(f"Deadzone: {int(nxt * 100)}%")
 
+    # ------------------------------------------------------------ deleting a whole device's configuration
+    def output_mapping_count(self, kind, tid):
+        out = self.cfg.get(kind, {}).get(str(tid), {})
+        return sum(len(srcs) for sec in ("axes", "buttons", "povs") for srcs in out.get(sec, {}).values())
+
+    def input_mapping_count(self, dev_id):
+        return sum(1 for _, _, out in all_outputs(self.cfg) for sec in ("axes", "buttons", "povs")
+                   for srcs in out[sec].values() for s in srcs if s["dev"] == dev_id)
+
+    def open_output_menu(self, kind, tid, pos):
+        name = f"vJoy {tid}" if kind == "vjoy" else f"Xbox {tid}"
+        n = self.output_mapping_count(kind, tid)
+        has_cfg = str(tid) in self.cfg.get(kind, {})
+        self.menu = {"pos": pos, "title": name, "items": [
+            ("Open", lambda: self.set_vid(tid, kind), True),
+            ("Enable" if self.is_disabled(kind, tid) else "Disable",
+             lambda: (self.set_vid(tid, kind), self.toggle_target_enabled()), True),
+            (f"Delete configuration ({n})...", lambda: self.confirm(
+                pos, f"Delete all {n} mappings of {name}?", lambda: self.delete_output(kind, tid)), has_cfg),
+        ]}
+
+    def open_input_menu(self, dev_id, pos):
+        n = self.input_mapping_count(dev_id)
+        has_cal = bool(self.cfg.get("calibration", {}).get(dev_id))
+        self.menu = {"pos": pos, "title": dev_id, "items": [
+            (f"Delete configuration ({n})...", lambda: self.confirm(
+                pos, f"Remove all {n} mappings and the calibration of {dev_id}?",
+                lambda: self.delete_input(dev_id)), n > 0 or has_cal),
+        ]}
+
+    def confirm(self, pos, question, fn):
+        self.menu = {"pos": pos, "title": question, "items": [("Delete", fn, True), ("Cancel", lambda: None, True)]}
+
+    def delete_output(self, kind, tid):
+        self.cfg.get(kind, {}).pop(str(tid), None)
+        name = f"vJoy {tid}" if kind == "vjoy" else f"Xbox {tid}"
+        self.changed(f"Deleted the configuration of {name}")
+
+    def delete_input(self, dev_id):
+        removed = 0
+        for _, _, out in all_outputs(self.cfg):
+            for sec in ("axes", "buttons", "povs"):
+                for key in list(out[sec]):
+                    keep = [s for s in out[sec][key] if s["dev"] != dev_id]
+                    removed += len(out[sec][key]) - len(keep)
+                    if keep:
+                        out[sec][key] = keep
+                    else:
+                        del out[sec][key]
+        had_cal = self.cfg.get("calibration", {}).pop(dev_id, None) is not None
+        if self.selected and self.selected["dev"] == dev_id:
+            self.selected = None
+        self.changed(f"Removed {removed} mapping{'' if removed == 1 else 's'}" +(" and the calibration" if had_cal else "") + f" of {dev_id}")
+
     # ------------------------------------------------------------ context menu + calibration
     def open_axis_menu(self, src, pos):
         cal = self.inputs.calibration(src["dev"], src["index"])
@@ -497,6 +551,18 @@ class App:
         except OSError as e:
             self.status = f"Save failed: {e}"
 
+    def is_disabled(self, kind, tid):
+        return bool(self.cfg.get(kind, {}).get(str(tid), {}).get("disabled"))
+
+    def toggle_target_enabled(self):
+        out = self.target_out()
+        if out.get("disabled"):
+            out.pop("disabled")
+            self.changed(f"{self.target_name()} enabled")
+        else:
+            out["disabled"] = True
+            self.changed(f"{self.target_name()} disabled - its mappings are kept but nothing is sent")
+
     def toggle_output(self):
         on = not self.out.enabled
         self.out.set_enabled(on)
@@ -576,6 +642,9 @@ class App:
         for dev in self.inputs.ordered():
             title = dev.id if dev.connected else f"{dev.id}  ({dev.error})"
             self.text(title, (16, y + 4), self.font, TEXT if dev.connected else WARN, max_w=lw - 260)
+            head = pygame.Rect(10, y, lw - 250, ROW_H).clip(area)
+            if head.w > 0 and head.h > 0:
+                self.rhits.append((head, lambda pos, d=dev.id: self.open_input_menu(d, pos)))
             if dev.connected and (dev.num_buttons or dev.num_hats):
                 self.button(pygame.Rect(lw - 236, y + 2, 220, 24), f"Map all buttons -> {self.target_name()}",
                             lambda d=dev: self.map_all_buttons(d), clip=area)
@@ -647,6 +716,19 @@ class App:
                 y += 30
             y += 12
 
+        # devices that still have mappings or a calibration but are not plugged in
+        shown = {d.id for d in self.inputs.ordered()}
+        gone = sorted((set(self.inputs.missing_devices(self.cfg)) | set(self.cfg.get("calibration", {}))) - shown)
+        for dev_id in gone:
+            n = self.input_mapping_count(dev_id)
+            self.text(f"{dev_id}  (not connected, {n} mapping{'' if n == 1 else 's'} - right-click to delete)",
+                      (16, y + 4),
+                      self.font, WARN, max_w=lw - 30)
+            head = pygame.Rect(10, y, lw - 20, ROW_H).clip(area)
+            if head.w > 0 and head.h > 0:
+                self.rhits.append((head, lambda pos, d=dev_id: self.open_input_menu(d, pos)))
+            y += ROW_H + 8
+
         self.max_scroll["l"] = max(0, y + self.scroll["l"] - H + 10)
         self.scroll["l"] = min(self.scroll["l"], self.max_scroll["l"])
         s.set_clip(None)
@@ -673,17 +755,27 @@ class App:
             r = pygame.Rect(tx, y, 80, 30)
             if r.right > x0 + w - 140:
                 break
-            self.button(r, label, lambda k=kind, t=tid: self.set_vid(t, k),
-                        active=(kind, tid) == (self.kind, self.vid))
-            pygame.draw.circle(s, {"ok": GOOD, "error": WARN}.get(state, DIM), (r.right - 9, r.y + 8), 4)
+            off = self.is_disabled(kind, tid)
+            active = (kind, tid) == (self.kind, self.vid)
+            self.button(r, label, lambda k=kind, t=tid: self.set_vid(t, k), active=active,
+                        color=DISABLED if off and not active else None)
+            self.rhits.append((r, lambda pos, k=kind, t=tid: self.open_output_menu(k, t, pos)))
+            if off:  # hollow dot: switched off for this output
+                pygame.draw.circle(s, DIM, (r.right - 9, r.y + 8), 4, 1)
+            else:
+                pygame.draw.circle(s, {"ok": GOOD, "error": WARN}.get(state, DIM), (r.right - 9, r.y + 8), 4)
             tx += 86
         self.button(pygame.Rect(x0 + w - 130, y, 130, 30), "Output: ON" if self.out.enabled else "Output: OFF",
                     self.toggle_output, color=(40, 110, 60) if self.out.enabled else (110, 50, 45))
         y += 38
+        off = self.is_disabled(self.kind, self.vid)
+        self.button(pygame.Rect(x0 + w - 170, y - 3, 170, 24),
+                    f"{self.target_name()}: " + ("disabled" if off else "enabled"), self.toggle_target_enabled,
+                    color=(110, 50, 45) if off else None)
         if self.kind == "xbox":
             state, msg = self.xout.status(self.vid)
             self.text(f"Xbox {self.vid} (XInput): {msg}   |   2 sticks, 2 triggers, 10 buttons, D-pad", (x0, y),
-                      self.small, {"ok": GOOD, "error": WARN}.get(state, DIM), max_w=w)
+                      self.small, {"ok": GOOD, "error": WARN}.get(state, DIM), max_w=w - 180)
             self.draw_xbox_body(now, x0, w, y + 28)
             return
         info = self.vinfo()
@@ -693,7 +785,7 @@ class App:
         else:
             desc = "not enabled in Configure vJoy"
         self.text(f"vJoy {self.vid}: {msg}   |   {desc}", (x0, y), self.small,
-                  {"ok": GOOD, "error": WARN}.get(state, DIM), max_w=w)
+                  {"ok": GOOD, "error": WARN}.get(state, DIM), max_w=w - 180)
         self.draw_vjoy_body(now, x0, w, y + 28)
 
     def draw_vjoy_body(self, now, x0, w, y):
@@ -978,10 +1070,14 @@ class App:
         s = self.screen
         W, H = self.size()
         items = self.menu["items"]
-        mw, ih = 190, 28
-        mh = ih * len(items) + 8
-        x = min(self.menu["pos"][0], W - mw - 4)
-        y = min(self.menu["pos"][1], H - mh - 4)
+        title = self.menu.get("title")
+        ih = 28
+        th = 26 if title else 0
+        widths = [self.small.size(label)[0] for label, _, _ in items] + ([self.small.size(title)[0]] if title else [])
+        mw = min(W - 8, max(190, max(widths) + 28))
+        mh = th + ih * len(items) + 8
+        x = max(4, min(self.menu["pos"][0], W - mw - 4))
+        y = max(4, min(self.menu["pos"][1], H - mh - 4))
 
         def close():
             self.menu = None
@@ -989,12 +1085,16 @@ class App:
         box = pygame.Rect(x, y, mw, mh)
         pygame.draw.rect(s, CARD, box, border_radius=6)
         pygame.draw.rect(s, CARD_EDGE, box, 1, border_radius=6)
+        if title:
+            self.text(title, (x + 14, y + 8), self.small, DIM, max_w=mw - 24)
+            pygame.draw.line(s, CARD_LINE, (x + 6, y + th + 3), (x + mw - 7, y + th + 3))
         mouse = pygame.mouse.get_pos()
         for n, (label, fn, enabled) in enumerate(items):
-            r = pygame.Rect(x + 4, y + 4 + n * ih, mw - 8, ih)
+            r = pygame.Rect(x + 4, y + 4 + th + n * ih, mw - 8, ih)
             if enabled and r.collidepoint(mouse):
                 pygame.draw.rect(s, BUTTON_ACTIVE, r, border_radius=4)
-            self.text(label, (r.x + 10, r.y + 5), self.small, TEXT if enabled else DIM)
+            self.text(label, (r.x + 10, r.y + 5), self.small,
+                      (WARN if label == "Delete" else TEXT) if enabled else DIM)
             if enabled:
                 self.hits.append((r, lambda f=fn: (close(), f())))
 
