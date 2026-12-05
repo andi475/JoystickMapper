@@ -13,6 +13,9 @@ function Write-Step($text) { Write-Host "`n== $text" -ForegroundColor Cyan }
 $RecommendedPython = '3.14'
 
 function Get-PythonInfo($exe, $extra = @()) {
+    # Errors written by python/pip are expected here (missing version...): only the exit code counts.
+    # With 'Stop', Windows PowerShell would treat any stderr line as fatal.
+    $ErrorActionPreference = 'Continue'
     try {
         $out = & $exe @extra -c "import sys; print(sys.executable); print('%d.%d' % sys.version_info[:2])" 2>$null
     } catch { return $null }
@@ -46,19 +49,36 @@ function Test-Packages($py) {
     # True if pip finds ready-made packages (wheels) for this Python. Packages that would have to be
     # compiled (that needs Visual C++ Build Tools) count as missing: brand-new Python versions often
     # have no hidapi wheel yet.
-    $null = & $py.Exe -m pip install --dry-run --only-binary ':all:' --disable-pip-version-check -q `
+    $ErrorActionPreference = 'Continue'  # pip's "could not find a version" is an expected answer here
+    $out = & $py.Exe -m pip install --dry-run --only-binary ':all:' --disable-pip-version-check -q `
         -r (Join-Path $here 'requirements.txt') 2>&1
-    return $LASTEXITCODE -eq 0
+    if ($LASTEXITCODE -eq 0) { return $true }
+    # Name the packages that are missing, e.g. "hidapi".
+    $missing = @($out | ForEach-Object { "$_" } |
+        Select-String -Pattern 'requirement (\S+)' -AllMatches |
+        ForEach-Object { $_.Matches } | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+    if ($missing.Count) { $script:MissingInfo = "no ready-made package for: $($missing -join ', ')" }
+    else { $script:MissingInfo = "pip could not install the packages" }
+    return $false
 }
 
+$script:Checked = @()
 function Select-Python {
-    $all = @(Find-Pythons)
-    foreach ($py in $all) {
+    $script:Checked = @()
+    foreach ($py in @(Find-Pythons)) {
         Write-Host "Checking Python $($py.Version) ($($py.Exe))..."
-        if (Test-Packages $py) { return $py }
-        Write-Host "  Not all packages are available for Python $($py.Version) yet." -ForegroundColor Yellow
+        if (Test-Packages $py) { Write-Host "  OK" -ForegroundColor Green; return $py }
+        Write-Host "  Not usable: $script:MissingInfo (Python $($py.Version) is probably too new for it)." -ForegroundColor Yellow
+        $script:Checked += "Python $($py.Version)"
     }
     return $null
+}
+
+function Test-InstallManager($launcher) {
+    # The Python install manager (the current python.org installer) can add versions with "py install".
+    $ErrorActionPreference = 'Continue'
+    $null = & $launcher install --help 2>&1
+    return $LASTEXITCODE -eq 0
 }
 
 Write-Host "Joystick Mapper setup" -ForegroundColor Green
@@ -67,27 +87,33 @@ Write-Step "Looking for Python"
 $py = Select-Python
 if (-not $py) {
     $launcher = Get-Command py -ErrorAction SilentlyContinue
-    $canInstall = $false
-    if ($launcher) {
-        # The Python install manager (the current python.org installer) can add versions with "py install".
-        $null = & $launcher.Source install --help 2>&1
-        $canInstall = $LASTEXITCODE -eq 0
-    }
-    if ($canInstall) {
+    if ($launcher -and $script:Checked.Count -and (Test-InstallManager $launcher.Source)) {
         Write-Host ""
-        Write-Host "No installed Python can run Joystick Mapper without compiling packages."
-        $answer = Read-Host "Install Python $RecommendedPython next to it now? [Y/n]"
+        Write-Host "Your Python ($($script:Checked -join ', ')) is newer than some packages Joystick Mapper needs."
+        Write-Host "Python $RecommendedPython can be installed next to it. Your current Python stays as it is."
+        $answer = Read-Host "Install Python $RecommendedPython now? [Y/n]"
         if ($answer -notmatch '^(n|no|nein)$') {
+            Write-Step "Installing Python $RecommendedPython"
             & $launcher.Source install $RecommendedPython
+            Write-Step "Looking for Python again"
             $py = Select-Python
         }
     }
 }
 if (-not $py) {
-    Write-Host "No suitable Python was found." -ForegroundColor Red
-    Write-Host "Joystick Mapper needs Python 3.9 to $RecommendedPython. Very new versions may not have all packages yet."
-    Write-Host "Install Python $RecommendedPython from https://www.python.org/downloads/windows/ (tick 'Add python.exe to PATH'),"
-    Write-Host "then run install.bat again. It can stay installed next to your other Python versions."
+    Write-Host ""
+    if ($script:Checked.Count) {
+        Write-Host "None of your Python versions ($($script:Checked -join ', ')) can be used." -ForegroundColor Red
+        Write-Host "They are too new: some packages Joystick Mapper needs don't support them yet."
+    } else {
+        Write-Host "Python 3 was not found." -ForegroundColor Red
+    }
+    Write-Host ""
+    Write-Host "To fix it:"
+    Write-Host "  1. Install Python $RecommendedPython from https://www.python.org/downloads/windows/"
+    Write-Host "     (scroll to 'Python $RecommendedPython', take the 64-bit Windows installer, tick 'Add python.exe to PATH')."
+    Write-Host "     It can stay installed next to other Python versions."
+    Write-Host "  2. Run install.bat again. It picks the right version by itself."
     exit 1
 }
 Write-Host "Using $($py.Exe) (Python $($py.Version))"
