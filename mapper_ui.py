@@ -1618,9 +1618,13 @@ class App:
             trig = xbox and key in XBOX_TRIGGERS
             live = (self.xbox_outputs if xbox else self.outputs).get(self.vid, {"axes": {}})["axes"].get(key, 0.0)
             missing = not xbox and info is not None and key not in info["axes"]
-            self.section(f"{name} - {label}" + (" trigger" if trig else " axis"), x0 + 8, w - 8, yy)
+            title = f"{name} - {label}" + (" trigger" if trig else " axis")
+            self.section(title, x0 + 8, w - 8, yy)
             motion = self.axis_motion(("axes", key))  # the arrow icon: click to change it
             note = self.rendered(self.small, motion or "Set icon", DIM)
+            controls_w = 32 + note.get_width() + (0 if trig else 14 + 18 + self.small.size("Show with center")[0])
+            if x0 + 8 + self.big.size(title.upper())[0] + 24 > x0 + w - controls_w:
+                yy += 30  # too narrow for the title and the controls side by side: controls on their own line
             nx = x0 + w - note.get_width()
             s.blit(note, (nx, yy + 6))
             if motion:
