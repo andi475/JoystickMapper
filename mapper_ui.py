@@ -87,7 +87,8 @@ SELECT_BTN = (34, 62, 100)      # "+ Add" / "Map" buttons it can be added with (
 GLOW = 1.5
 MOVE_THRESHOLD = 0.10
 ROW_H = 28
-SRC_GAP = 10  # space between the mapped inputs of one output in the details
+SRC_GAP = 16  # space between the mapped inputs of one output in the details
+FRAME_PAD = 7  # space between the selected input's blue border and its name / buttons
 DRAW_INTERVAL = 1 / 60
 
 
@@ -1213,7 +1214,9 @@ class App:
         draw_bar(self.screen, rect, v, BAR_IN_HOT if moving else BAR_IN)
 
     def select_frame(self, src, rect):
-        """Subtle blue border around one mapped input (its name and its buttons) if it is the selected input."""
+        """Subtle blue border around one mapped input if it is the selected input. rect: what it holds (its name
+        and its buttons); the border keeps FRAME_PAD away from that."""
+        rect = rect.inflate(2 * FRAME_PAD, 2 * FRAME_PAD)
         if self.is_selected(src):  # drawn first: the glow sits behind the input's name and buttons
             c = tuple(int(ch * 0.1) for ch in SELECT)
             self.screen.blit(_glow_sprite(rect.w, rect.h, c), (rect.x - GLOW_MARGIN, rect.y - GLOW_MARGIN),
@@ -1804,6 +1807,7 @@ class App:
             cx, cw = self.output_card(x0, w, yy, len(srcs), src_h, srcs, area)
             yy = self.output_row(label, live, srcs, "axis", lambda: self.add_axis(key), cx, cw, yy, area,
                                  trigger=trig, missing=missing, centered=self.centered(key))
+            yy += FRAME_PAD - 2
             for i, src in enumerate(srcs):
                 yy = self.axis_source_rows(src, cx, cw, yy, area, lambda i=i: self.remove("axes", key, i),
                                            trigger=trig)
@@ -1816,8 +1820,9 @@ class App:
             yy = self.output_row(label, 0.0, srcs, ("button", "hatdir"), lambda: self.add_pov_dir(key), cx, cw, yy,
                                  area, button_on=on,
                                  missing=info is not None and int(key.partition("-")[0]) > info["povs"])
+            yy += FRAME_PAD - 2
             for i, src in enumerate(srcs):
-                self.select_frame(src, pygame.Rect(cx - 2, yy - 4, cw + 6, 30))
+                self.select_frame(src, pygame.Rect(cx, yy - 2, cw, 24))
                 self.source_label(src, pygame.Rect(cx + 4, yy - 2, cw - 80, 26), "+ ", cx + 16, cw - 100)
                 self.button(pygame.Rect(cx + cw - 70, yy, 70, 22), "Remove",
                             lambda i=i: self.remove("povs", key, i), clip=area)
@@ -1835,8 +1840,9 @@ class App:
             cx, cw = self.output_card(x0, w, yy, len(srcs), 28, srcs, area)
             yy = self.output_row(label, 0.0, srcs, ("button", "hatdir"), add_fn, cx, cw, yy, area, button_on=on,
                                  missing=not xbox and info is not None and int(key) > info["buttons"])
+            yy += FRAME_PAD - 2
             for i, src in enumerate(srcs):
-                self.select_frame(src, pygame.Rect(cx - 2, yy - 4, cw + 6, 30))
+                self.select_frame(src, pygame.Rect(cx, yy - 2, cw, 24))
                 self.source_label(src, pygame.Rect(cx + 4, yy - 2, cw - 80, 26), "+ ", cx + 16, cw - 100)
                 self.button(pygame.Rect(cx + cw - 70, yy, 70, 22), "Remove",
                             lambda i=i: self.remove("buttons", key, i), clip=area)
@@ -1914,8 +1920,10 @@ class App:
         """One input on an axis: its name, then its settings (wrapping if needed). Returns the new y."""
         top = yy
         editor = self.curve_open is src
-        self.select_frame(src, pygame.Rect(x0 - 2, top - 4, w + 6, self.axis_source_height(w, trigger) - 2
-                                           + (self.curve_editor_height(w, trigger) if editor else 0)))
+        bottom = top + self.axis_source_height(w, trigger) - 8  # the last settings button's bottom edge
+        if editor:
+            bottom += self.curve_editor_height(w, trigger) + 2  # ... or the editor's last row
+        self.select_frame(src, pygame.Rect(x0, top - 2, w, bottom - (top - 2)))
         bw = max(80, min(170, w - 330))  # live input bar, white like on the left
         self.source_label(src, pygame.Rect(x0 + 4, yy - 2, w - 80, 26), "+ ", x0 + 16, w - 110 - bw)
         self.input_bar(src, pygame.Rect(x0 + w - 80 - bw, yy + 7, bw, 10))
