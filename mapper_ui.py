@@ -40,9 +40,10 @@ try:
     import pygame
     from gremlin_import import import_profile
     from mapper_core import (AXIS_LABELS, CONFIG_PATH, DEADZONES, HAT_ARROWS, HAT_DIRS, MAX_XBOX, PRESET_CURVES,
-                             IN_RANGE_LABELS, IN_RANGES, OUT_HALF_LABELS, OUT_HALVES, SPACENAV_ID, VJOY_AXES,
+                             IN_RANGE_LABELS, OUT_HALF_LABELS, SPACENAV_ID, VJOY_AXES,
                              XBOX_AXES, XBOX_AXIS_LABELS, XBOX_BUTTONS, XBOX_TRIGGERS, Inputs, VJoyOutput,
                              XboxOutput, all_outputs, apply_calibration, compute_outputs, compute_xbox, curve_label, default_config,
+                             apply_curve, apply_ranges, curve_points,
                              input_key, load_config, pov_key, save_config, vjoy_out, xbox_out, XBOX_DPAD)
 except ImportError as e:
     fatal(f"A required Python package is missing: {e.name or e}\n\n"
@@ -86,6 +87,7 @@ SELECT_BTN = (34, 62, 100)      # "+ Add" / "Map" buttons it can be added with (
 GLOW = 1.5
 MOVE_THRESHOLD = 0.10
 ROW_H = 28
+SRC_GAP = 10  # space between the mapped inputs of one output in the details
 DRAW_INTERVAL = 1 / 60
 
 
@@ -225,6 +227,63 @@ OLD_ICON_NAMES = {"yaw": "Yaw", "pitch": "Pitch", "roll": "Roll", "lateral": "St
                   "vertical": "Strafe up-down", "thrust": "Forward thrust", "forward": "Forward-back"}
 _ICON_FILES = None  # {name: path}, read again by refresh_icons()
 _ICON_CACHE = {}
+
+
+def curve_glyph(surf, rect, src, color):
+    """A tiny picture of an input's mapping (for its curve button): its curve, with In / Out applied."""
+    curve = src.get("curve")
+    pygame.draw.line(surf, TICK, rect.bottomleft, (rect.right, rect.bottom))
+    pygame.draw.line(surf, TICK, rect.bottomleft, rect.topleft)
+    pts = [((x + 1) / 2 * rect.w, rect.h - (apply_ranges(apply_curve(x, curve), src) + 1) / 2 * rect.h)
+           for x in (-1 + i / 12 for i in range(25))]
+    line, pad = aa_lines(rect.size, pts, color, 1.6)
+    surf.blit(line, (rect.x - pad, rect.y - pad))
+
+
+_AA_LINES = {}
+
+
+_AA_DISCS = {}
+
+
+def aa_disc(surf, pos, radius, color, edge=None, edge_w=0.0, k=6):
+    """A smooth filled circle (with an optional ring around it) at a sub-pixel position: drawn k times larger,
+    scaled down, cached by size, color and position within the pixel (in quarters)."""
+    x, y = pos
+    ix, iy = int(x // 1), int(y // 1)
+    fx, fy = round((x - ix) * 4) / 4, round((y - iy) * 4) / 4
+    key = (radius, color, edge, edge_w, fx, fy)
+    spr = _AA_DISCS.get(key)
+    if spr is None:
+        if len(_AA_DISCS) > 256:
+            _AA_DISCS.clear()
+        n = int(radius + edge_w) * 2 + 4
+        big = pygame.Surface((n * k, n * k), pygame.SRCALPHA)
+        c = ((n // 2 + fx) * k, (n // 2 + fy) * k)
+        if edge is not None:
+            pygame.draw.circle(big, edge, c, (radius + edge_w) * k)
+        pygame.draw.circle(big, color, c, radius * k)
+        spr = _AA_DISCS[key] = pygame.transform.smoothscale(big, (n, n))
+    surf.blit(spr, (ix - spr.get_width() // 2, iy - spr.get_height() // 2))
+
+
+def aa_lines(size, pts, color, width=2.0, k=6):
+    """A smooth (antialiased) line through pts, drawn k times larger and scaled down. Returns (surface, pad):
+    blit it at (x - pad, y - pad), where (x, y) is what the points are relative to."""
+    key = (size, tuple((round(x, 2), round(y, 2)) for x, y in pts), color, width)
+    if key not in _AA_LINES:
+        if len(_AA_LINES) > 64:
+            _AA_LINES.clear()
+        pad = int(width) + 2
+        w, h = size[0] + 2 * pad, size[1] + 2 * pad
+        big = pygame.Surface((w * k, h * k), pygame.SRCALPHA)
+        sp = [((x + pad) * k, (y + pad) * k) for x, y in pts]
+        r = width * k / 2
+        pygame.draw.lines(big, color, False, sp, max(1, round(width * k)))
+        for p in sp:  # round joints
+            pygame.draw.circle(big, color, p, r)
+        _AA_LINES[key] = (pygame.transform.smoothscale(big, (w, h)), pad)
+    return _AA_LINES[key]
 
 
 def refresh_icons():
@@ -482,6 +541,8 @@ class App:
         self.rhits = []      # right-click targets (axis rows -> context menu)
         self.menu = None     # open context menu: {"pos": (x, y), "items": [(label, fn, enabled)]}
         self.calib = None    # open calibration dialog state, see open_calibration()
+        self.curve_open = None  # the mapped axis input whose curve editor is open in the details
+        self.drag = None     # while the left mouse button is held: called with the mouse position each frame
         self.outputs = {}
         self.minimized = False
         if import_path:
@@ -562,6 +623,7 @@ class App:
     def set_focus(self, key):
         self.focus = key
         self.scroll["r"] = 0
+        self.curve_open = None
         if key and key[0] == "buttons" and self.kind == "vjoy":
             self.btn_target = int(key[1])
 
@@ -623,23 +685,19 @@ class App:
         self.focus = ("buttons", name)
         self.changed(f"{self.describe(src)} -> {self.target_name()} {name}")
 
-    def cycle_out_half(self, src):
-        cur = src.get("out_half")
-        nxt = OUT_HALVES[(OUT_HALVES.index(cur) + 1) % len(OUT_HALVES)] if cur in OUT_HALVES else None
-        if nxt is None:
+    def set_out_half(self, src, half):
+        if half is None:
             src.pop("out_half", None)
         else:
-            src["out_half"] = nxt
-        self.changed(OUT_HALF_LABELS[nxt])
+            src["out_half"] = half
+        self.changed(OUT_HALF_LABELS[half])
 
-    def cycle_range(self, src):
-        cur = src.get("range", "full")
-        nxt = IN_RANGES[(IN_RANGES.index(cur) + 1) % len(IN_RANGES)] if cur in IN_RANGES else "full"
-        if nxt == "full":
+    def set_range(self, src, rng):
+        if rng == "full":
             src.pop("range", None)
         else:
-            src["range"] = nxt
-        self.changed(IN_RANGE_LABELS[nxt])
+            src["range"] = rng
+        self.changed(IN_RANGE_LABELS[rng])
 
     def add_button(self):
         s = self.selected
@@ -744,15 +802,111 @@ class App:
         src["invert"] = not src.get("invert", False)
         self.changed("Invert " + ("on" if src["invert"] else "off"))
 
-    def cycle_curve(self, src):
-        names = [n for n, _ in PRESET_CURVES]
-        cur = curve_label(src.get("curve"))
-        nxt = names[(names.index(cur) + 1) % len(names)] if cur in names else "Linear"
-        if nxt == "Linear":
+    # ------------------------------------------------------------ curve editor
+    def toggle_curve_editor(self, src):
+        self.curve_open = None if self.curve_open is src else src
+
+    def set_curve_preset(self, src, name):
+        if name == "Linear":
             src.pop("curve", None)
         else:
-            src["curve"] = {"preset": nxt}
-        self.changed(f"Curve: {nxt}")
+            src["curve"] = {"preset": name}
+        self.changed(f"Curve: {name}")
+
+    @staticmethod
+    def custom_curve(src):
+        """The input's curve as editable points: converts a preset (or an imported smooth curve) first."""
+        c = src.get("curve")
+        if c and "preset" not in c and c.get("type") != "bezier" and len(c.get("points") or []) >= 2:
+            return c
+        pts = curve_points(c)
+        odd = all(abs(a[0] + b[0]) < 0.01 and abs(a[1] + b[1]) < 0.01 for a, b in zip(pts, reversed(pts)))
+        src["curve"] = c = {"type": "linear", "points": pts, "mirror": odd}  # presets are the same both ways
+        return c
+
+    def make_curve_custom(self, src):
+        self.custom_curve(src)
+        self.changed("Curve: Custom")
+
+    def toggle_curve_mirror(self, src):
+        c = self.custom_curve(src)
+        c["mirror"] = not c.get("mirror")
+        if c["mirror"]:  # the right half decides, the left half follows it
+            right = [p for p in c["points"] if p[0] > 0.02] or [[1.0, 1.0]]
+            c["points"] = [[-x, -y] for x, y in reversed(right)] + [[0.0, 0.0]] + right
+        self.changed("Curve mirror " + ("on" if c["mirror"] else "off"))
+
+    def curve_to_graph(self, g, x, y):
+        return g.x + (x + 1) / 2 * (g.w - 1), g.y + (1 - y) / 2 * (g.h - 1)
+
+    def graph_to_curve(self, g, pos):
+        x = (pos[0] - g.x) / (g.w - 1) * 2 - 1
+        y = 1 - (pos[1] - g.y) / (g.h - 1) * 2
+        return max(-1.0, min(1.0, x)), max(-1.0, min(1.0, y))
+
+    def curve_point_at(self, curve, g, pos, reach=9):
+        """Index of the point of a custom curve under the mouse, or None."""
+        best, best_d = None, reach * reach
+        for i, (x, y) in enumerate((curve or {}).get("points") or []):
+            px, py = self.curve_to_graph(g, x, y)
+            d = (px - pos[0]) ** 2 + (py - pos[1]) ** 2
+            if d <= best_d:
+                best, best_d = i, d
+        return best
+
+    def curve_press(self, src):
+        """Left click on the graph: grab the point under the mouse, or add one there, then drag it."""
+        g = self._curve_graph
+        pos = self.mouse_pos()
+        c = self.custom_curve(src)
+        pts = c["points"]
+        i = self.curve_point_at(c, g, pos)
+        if i is None:
+            x, y = self.graph_to_curve(g, pos)
+            if any(abs(px - x) < 0.04 for px, _ in pts) or (c.get("mirror") and abs(x) < 0.04):
+                return
+            pts.append([round(x, 3), round(y, 3)])
+            if c.get("mirror"):
+                pts.append([round(-x, 3), round(-y, 3)])
+            pts.sort()
+            i = next(n for n, p in enumerate(pts) if p[0] == round(x, 3))
+        self.changed("Curve: Custom")
+        self.drag = lambda p, s_=src, i_=i: self.curve_drag(s_, i_, p)
+
+    def curve_drag(self, src, i, pos):
+        c = src.get("curve") or {}
+        pts = c.get("points") or []
+        g = getattr(self, "_curve_graph", None)
+        if g is None or self.curve_open is not src or i >= len(pts):
+            self.drag = None
+            return
+        n = len(pts)
+        x, y = self.graph_to_curve(g, pos)
+        mirror = c.get("mirror")
+        if mirror and i == n - 1 - i:
+            return  # the middle of a mirrored curve stays at 0
+        if i == 0 or i == n - 1:
+            x = pts[i][0]  # the ends stay at -1 / +1
+        else:
+            lo, hi = pts[i - 1][0] + 0.02, pts[i + 1][0] - 0.02
+            if mirror:
+                lo, hi = (max(lo, 0.02), hi) if i > (n - 1) / 2 else (lo, min(hi, -0.02))
+            x = max(lo, min(hi, x))
+        pts[i] = [round(x, 3), round(y, 3)]
+        if mirror:
+            pts[n - 1 - i] = [round(-x, 3), round(-y, 3)]
+        self.dirty = True
+
+    def curve_remove(self, src, pos):
+        """Right click on a point of a custom curve: remove it (not the ends)."""
+        c = src.get("curve") or {}
+        pts = c.get("points") or []
+        i = self.curve_point_at(c, self._curve_graph, pos)
+        if i is None or i == 0 or i == len(pts) - 1 or (c.get("mirror") and i == len(pts) - 1 - i):
+            return
+        drop = {i, len(pts) - 1 - i} if c.get("mirror") else {i}
+        c["points"] = [p for n, p in enumerate(pts) if n not in drop]
+        self.changed("Curve point removed")
 
     def cycle_deadzone(self, src):
         cur = src.get("deadzone", 0.0)
@@ -1060,9 +1214,11 @@ class App:
 
     def select_frame(self, src, rect):
         """Subtle blue border around one mapped input (its name and its buttons) if it is the selected input."""
-        if self.is_selected(src):
+        if self.is_selected(src):  # drawn first: the glow sits behind the input's name and buttons
+            c = tuple(int(ch * 0.1) for ch in SELECT)
+            self.screen.blit(_glow_sprite(rect.w, rect.h, c), (rect.x - GLOW_MARGIN, rect.y - GLOW_MARGIN),
+                             special_flags=pygame.BLEND_RGB_ADD)
             chamfer(self.screen, SELECT_EDGE, rect, 1, border_radius=4)
-            add_glow(self.screen, rect, SELECT, 0.08)
 
     def section(self, title, x0, w, y):
         """Section heading in caps."""
@@ -1665,7 +1821,7 @@ class App:
                 self.source_label(src, pygame.Rect(cx + 4, yy - 2, cw - 80, 26), "+ ", cx + 16, cw - 100)
                 self.button(pygame.Rect(cx + cw - 70, yy, 70, 22), "Remove",
                             lambda i=i: self.remove("povs", key, i), clip=area)
-                yy += 28
+                yy += 28 + SRC_GAP
         else:  # a button
             label = key if xbox else f"Button {key}"
             live = (self.xbox_outputs if xbox else self.outputs).get(self.vid, {"buttons": {}})["buttons"]
@@ -1684,7 +1840,7 @@ class App:
                 self.source_label(src, pygame.Rect(cx + 4, yy - 2, cw - 80, 26), "+ ", cx + 16, cw - 100)
                 self.button(pygame.Rect(cx + cw - 70, yy, 70, 22), "Remove",
                             lambda i=i: self.remove("buttons", key, i), clip=area)
-                yy += 28
+                yy += 28 + SRC_GAP
         if not srcs:
             self.text("Nothing mapped here yet. Select an input on the left and click + Add.", (x0, yy + 14),
                       self.small, DIM, max_w=w)
@@ -1736,14 +1892,10 @@ class App:
         specs = [
             (70, "Inverted" if src.get("invert") else "Invert", lambda s_=src: self.toggle_invert(s_),
              bool(src.get("invert"))),
-            (126, "Curve: " + curve_label(src.get("curve")), lambda s_=src: self.cycle_curve(s_), False),
+            (146, "Curve: " + curve_label(src.get("curve")), lambda s_=src: self.toggle_curve_editor(s_),
+             self.curve_open is src and src is not None),
             (64, f"DZ {int(src.get('deadzone', 0) * 100)}%", lambda s_=src: self.cycle_deadzone(s_), False),
-            (86, IN_RANGE_LABELS.get(src.get("range", "full"), "In: full"), lambda s_=src: self.cycle_range(s_),
-             src.get("range", "full") != "full"),
-        ]
-        if not trigger:  # triggers are 0..1 already
-            specs.append((94, OUT_HALF_LABELS.get(src.get("out_half"), "Out: full"),
-                          lambda s_=src: self.cycle_out_half(s_), src.get("out_half") is not None))
+        ]  # In / Out are in the curve editor
         return specs
 
     def axis_setting_lines(self, w, trigger):
@@ -1761,20 +1913,135 @@ class App:
     def axis_source_rows(self, src, x0, w, yy, area, remove_fn, trigger=False):
         """One input on an axis: its name, then its settings (wrapping if needed). Returns the new y."""
         top = yy
+        editor = self.curve_open is src
+        self.select_frame(src, pygame.Rect(x0 - 2, top - 4, w + 6, self.axis_source_height(w, trigger) - 2
+                                           + (self.curve_editor_height(w, trigger) if editor else 0)))
         bw = max(80, min(170, w - 330))  # live input bar, white like on the left
         self.source_label(src, pygame.Rect(x0 + 4, yy - 2, w - 80, 26), "+ ", x0 + 16, w - 110 - bw)
         self.input_bar(src, pygame.Rect(x0 + w - 80 - bw, yy + 7, bw, 10))
         self.button(pygame.Rect(x0 + w - 70, yy, 70, 22), "Remove", remove_fn, clip=area)
-        self.select_frame(src, pygame.Rect(x0 - 2, top - 4, w + 6, self.axis_source_height(w, trigger) - 2))
         yy += 26
         x = x0 + 16
         for bw, label, fn, active in self.axis_specs(src, trigger):
             if x + bw > x0 + w and x > x0 + 16:
                 x = x0 + 16
                 yy += 30
-            self.button(pygame.Rect(x, yy, bw, 24), label, fn, active=active, clip=area)
+            r = pygame.Rect(x, yy, bw, 24)
+            if label.startswith("Curve: "):  # a little curve symbol, then the curve's name
+                self.button(r, "", fn, active=active, clip=area)
+                curve_glyph(self.screen, pygame.Rect(r.x + 10, r.y + 5, 18, 14), src,
+                            TEXT if active else ACCENT)
+                self.text(label, (r.x + 36, r.y + 4), self.small, TEXT)
+                ax, ay = r.right - 13, r.centery  # small arrow: down while open, right while closed
+                pygame.draw.polygon(self.screen, DIM, [(ax - 4, ay - 2), (ax + 4, ay - 2), (ax, ay + 3)] if active
+                                    else [(ax - 2, ay - 4), (ax + 3, ay), (ax - 2, ay + 4)])
+            else:
+                self.button(r, label, fn, active=active, clip=area)
             x += bw + 6
-        return yy + 32
+        yy += 32
+        if editor:
+            yy = self.curve_editor(src, x0, w, yy, area, trigger)
+        return yy + SRC_GAP
+
+    def curve_editor_height(self, w, trigger=False):
+        return max(self.curve_graph_size(w), 224) + 12 + (30 if trigger else 60)
+
+    @staticmethod
+    def curve_graph_size(w):
+        return max(150, min(240, w - 16 - 160))
+
+    def curve_editor(self, src, x0, w, yy, area, trigger=False):
+        """The open curve of one input: a graph with its live value, presets, points to drag, and In / Out."""
+        s = self.screen
+        gs = self.curve_graph_size(w)
+        g = pygame.Rect(x0 + 16, yy, gs, gs)
+        self._curve_graph = g
+        curve = src.get("curve")
+        custom = bool(curve) and "preset" not in curve and curve.get("type") != "bezier" and \
+            len(curve.get("points") or []) >= 2
+        chamfer(s, BAR_BG, g.inflate(8, 8), border_radius=4)
+        for q in (0.25, 0.75):  # quarter lines, then the middle cross, then straight 1:1 for comparison
+            pygame.draw.line(s, CARD_LINE, (g.x + q * g.w, g.y), (g.x + q * g.w, g.bottom - 1))
+            pygame.draw.line(s, CARD_LINE, (g.x, g.y + q * g.h), (g.right - 1, g.y + q * g.h))
+        pygame.draw.line(s, TICK, (g.centerx, g.y), (g.centerx, g.bottom - 1))
+        pygame.draw.line(s, TICK, (g.x, g.centery), (g.right - 1, g.centery))
+        surf, pad = aa_lines(g.size, [(0, g.h), (g.w, 0)], CARD_EDGE, 1.3)
+        s.blit(surf, (g.x - pad, g.y - pad))
+        line = [self.curve_to_graph(pygame.Rect(0, 0, g.w, g.h), x, apply_curve(x, curve))
+                for x in (-1 + 2 * i / 120 for i in range(121))]
+        surf, pad = aa_lines(g.size, line, ACCENT, 2.2)
+        s.blit(surf, (g.x - pad, g.y - pad))
+        ranged = src.get("range", "full") != "full" or src.get("out_half") is not None
+        sending = (self.out if self.kind == "vjoy" else self.xout).status(self.vid)[0] == "ok"
+        out_color = BAR_GOOD if sending else BAR_GRAY  # green: what is sent (gray if nothing is sent)
+        if ranged:  # In / Out change what is sent: show that as a second, green line
+            sent = [self.curve_to_graph(pygame.Rect(0, 0, g.w, g.h), x, apply_ranges(apply_curve(x, curve), src))
+                    for x in (-1 + 2 * i / 120 for i in range(121))]
+            surf, pad = aa_lines(g.size, sent, blend(out_color, BAR_BG, 0.25), 1.8)
+            s.blit(surf, (g.x - pad, g.y - pad))
+
+        v = self.inputs.curve_input(src)  # live: where the input is on the curve right now
+        if v is not None:
+            # white for the input (like the input bars), green for what is sent
+            out = apply_ranges(apply_curve(v, curve), src)
+            px, py = self.curve_to_graph(g, v, out)
+            pygame.draw.line(s, blend(BAR_IN, BAR_BG, 0.45), (px, g.bottom - 1), (px, py))
+            pygame.draw.line(s, blend(out_color, BAR_BG, 0.35), (g.x, py), (px, py))
+            aa_disc(s, (px, py), 5, out_color, BAR_BG, 2)
+
+        mouse = self.mouse_pos()
+        hot = self.curve_point_at(curve, g, mouse) if custom else None
+        if custom:
+            for i, (x, y) in enumerate(curve["points"]):
+                p = self.curve_to_graph(g, x, y)
+                aa_disc(s, p, 5 if i == hot else 4, HOT if i == hot else ACCENT, BG, 2)
+        visible = g.inflate(12, 12).clip(area)
+        if visible.w > 0 and visible.h > 0:
+            self.hits.append((visible, lambda s_=src: self.curve_press(s_)))
+            self.rhits.append((visible, lambda pos, s_=src: self.curve_remove(s_, pos)))
+            if hot is not None and visible.collidepoint(mouse) and not (self.menu or self.calib or self.quit_dialog):
+                self._hovering = True
+
+        # the right side: presets, custom, mirror, and the live numbers
+        rx = g.right + 20
+        bw = min(140, x0 + w - rx)
+        by = yy - 4
+        cur = curve_label(curve)
+        for name, _ in PRESET_CURVES + [("Custom", None)]:
+            fn = (lambda s_=src: self.make_curve_custom(s_)) if name == "Custom" else \
+                (lambda s_=src, n=name: self.set_curve_preset(s_, n))
+            self.button(pygame.Rect(rx, by, bw, 24), name, fn, active=cur == name, clip=area)
+            by += 28
+        if custom:  # mirror: one half follows the other (the same curve both ways)
+            on = bool(curve.get("mirror"))
+            box = pygame.Rect(rx + 4, by + 9, 11, 11)
+            if on:
+                pygame.draw.rect(s, ACCENT, box, border_radius=2)
+            else:
+                pygame.draw.rect(s, DIM, box, 1, border_radius=2)
+            self.text("Mirror", (box.right + 8, by + 4), self.small, DIM)
+            self.click_area(pygame.Rect(rx, by + 2, bw, 24), lambda s_=src: self.toggle_curve_mirror(s_), area)
+        by += 30
+        if v is not None:
+            self.text(f"in {v:+.2f}   out {apply_ranges(apply_curve(v, curve), src):+.2f}", (rx + 4, by + 2),
+                      self.small, DIM,
+                      max_w=x0 + w - rx)
+        ry = yy + max(gs, 224) + 12
+        # which half of the input to use, and which half of the output to send to (triggers: 0..1 already)
+        rows = [("Input", [("Full", "full"), ("+ half", "pos"), ("- half", "neg")], src.get("range", "full"),
+                 lambda s_, v_: self.set_range(s_, v_))]
+        if not trigger:
+            rows.append(("Output", [("Full", None), ("+ half", "pos"), ("- half", "neg")], src.get("out_half"),
+                         lambda s_, v_: self.set_out_half(s_, v_)))
+        for title, options, current, fn in rows:
+            self.text(title, (g.x, ry + 4), self.small, DIM)
+            bx = g.x + 62
+            for label, value in options:
+                self.button(pygame.Rect(bx, ry, 66, 24), label, lambda s_=src, v_=value, f=fn: f(s_, v_),
+                            active=current == value, clip=area)
+                bx += 70
+            ry += 30
+        return ry
 
     # ------------------------------------------------------------ overlays (drawn last, catch all clicks)
     def draw_overlay(self):
@@ -1997,6 +2264,8 @@ class App:
                     self.scroll[side] = max(0, min(self.max_scroll[side], self.scroll[side] - e.y * 50))
                 elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                     clicks.append(e.pos)
+                elif e.type == pygame.MOUSEBUTTONUP and e.button == 1:
+                    self.drag = None
                 elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 3:
                     rclicks.append(e.pos)
                 elif e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE:
@@ -2020,6 +2289,11 @@ class App:
             self.xout.write(self.xbox_outputs)
             if self.calib:
                 self.update_calibration()  # catch the ends between frames too
+            if self.drag:
+                if pygame.mouse.get_pressed()[0]:
+                    self.drag(pygame.mouse.get_pos())
+                else:
+                    self.drag = None
 
             if not self.minimized and now - last_draw >= DRAW_INTERVAL:
                 last_draw = now

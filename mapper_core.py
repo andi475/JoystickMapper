@@ -28,7 +28,8 @@ HIDDEN_NAME_PARTS = ("vjoy", "spacenavigator", "space navigator", "spacemouse", 
 
 HAT_DIRS = {"up": (0, 1), "right": (1, 0), "down": (0, -1), "left": (-1, 0)}
 HAT_ARROWS = {"up": "↑", "right": "→", "down": "↓", "left": "←"}
-PRESET_CURVES = [("Linear", None), ("Soft", 1.6), ("Softer", 2.2), ("Strong", 3.0)]
+# exponents: above 1 = calmer around the center, below 1 = more sensitive around the center
+PRESET_CURVES = [("Linear", None), ("Soft", 1.6), ("Softer", 2.2), ("Hard", 0.75), ("Harder", 0.55)]
 DEADZONES = [0.0, 0.02, 0.05, 0.10]
 
 # Virtual Xbox 360 controller (XInput) via ViGEmBus + vgamepad
@@ -188,10 +189,37 @@ def apply_curve(v, curve):
     return v
 
 
+def apply_ranges(v, src):
+    """After the curve: use only one half of the input (In), and / or send to only one half of the output (Out)."""
+    rng = src.get("range", "full")
+    if rng == "pos":     # only 0..+1 of the input, stretched to -1..1
+        v = 2.0 * max(0.0, v) - 1.0
+    elif rng == "neg":   # only 0..-1 of the input (as magnitude), stretched to -1..1
+        v = 2.0 * max(0.0, -v) - 1.0
+    half = src.get("out_half")
+    if half == "pos":    # -1..1 -> 0..1
+        v = (v + 1.0) / 2.0
+    elif half == "neg":  # -1..1 -> 0..-1
+        v = -(v + 1.0) / 2.0
+    return v
+
+
 def curve_label(curve):
     if not curve:
         return "Linear"
-    return curve.get("preset", "Custom")
+    if "preset" in curve:  # an unknown preset works as Linear
+        return curve["preset"] if curve["preset"] in dict(PRESET_CURVES) else "Linear"
+    return "Custom"
+
+
+def curve_points(curve, n=7):
+    """Editable points (sorted, x from -1 to 1) that follow a curve: its own if it has straight-line points."""
+    pts = (curve or {}).get("points") or []
+    if curve and curve.get("type") != "bezier" and "preset" not in curve and len(pts) >= 2:
+        return [[float(x), float(y)] for x, y in sorted(pts)]
+    if not curve:
+        n = 5
+    return [[round(x, 4), round(apply_curve(x, curve), 4)] for x in (-1 + 2 * i / (n - 1) for i in range(n))]
 
 
 # ---------------------------------------------------------------- calibration
@@ -391,30 +419,24 @@ class Inputs:
     def poll(self):
         self.spacenav.poll()
 
+    def curve_input(self, src):
+        """An axis input's value as it goes into its curve (calibrated, deadzone and invert applied), or None."""
+        dev = self.devices.get(src["dev"])
+        if dev is None or not dev.connected:
+            return None
+        v = self.axis(dev, src["index"])
+        dz = src.get("deadzone", 0.0)
+        if dz:
+            v = 0.0 if abs(v) < dz else math.copysign((abs(v) - dz) / (1 - dz), v)
+        return -v if src.get("invert") else v
+
     def read(self, src):
         dev = self.devices.get(src["dev"])
         kind = src["kind"]
         if dev is None or not dev.connected:
             return (0, 0) if kind == "hat" else (0.0 if kind == "axis" else False)
         if kind == "axis":
-            v = self.axis(dev, src["index"])
-            dz = src.get("deadzone", 0.0)
-            if dz:
-                v = 0.0 if abs(v) < dz else math.copysign((abs(v) - dz) / (1 - dz), v)
-            if src.get("invert"):
-                v = -v
-            v = apply_curve(v, src.get("curve"))
-            rng = src.get("range", "full")
-            if rng == "pos":     # only 0..+1 of the input, stretched to -1..1
-                v = 2.0 * max(0.0, v) - 1.0
-            elif rng == "neg":   # only 0..-1 of the input (as magnitude), stretched to -1..1
-                v = 2.0 * max(0.0, -v) - 1.0
-            half = src.get("out_half")
-            if half == "pos":    # -1..1 -> 0..1
-                v = (v + 1.0) / 2.0
-            elif half == "neg":  # -1..1 -> 0..-1
-                v = -(v + 1.0) / 2.0
-            return v
+            return apply_ranges(apply_curve(self.curve_input(src), src.get("curve")), src)
         if kind == "button":
             return dev.button(src["index"])
         if kind == "hatdir":
