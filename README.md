@@ -1,10 +1,9 @@
 # Joystick Mapper
 
-Joystick Mapper combines several game controllers into virtual ones. It can replace
-Joystick Gremlin for simple setups. It works with joysticks, throttles, a 3Dconnexion
+Joystick Mapper combines several game controllers into virtual ones. It works with joysticks, throttles, a 3Dconnexion
 SpaceNavigator and any other game controller Windows sees.
 
-- **Outputs:** vJoy devices and virtual **Xbox 360 controllers** (XInput, for games that only support gamepads).
+- **Outputs:** vJoy devices (and virtual Xbox 360 controllers for games that only support XInput).
 - **Merge inputs:** several inputs on one output axis are **added together**. For example, a stick twist and a SpaceNavigator can share one axis.
 - **Axis calibration:** right-click an input axis to calibrate its ends and center.
 - **Per-input settings:** invert, response curve, deadzone, input half (`In`) and output half (`Out`). With these you can, for example, split a stick axis onto two outputs or use a full throttle travel as forward-only thrust.
