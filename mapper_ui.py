@@ -194,6 +194,16 @@ def draw_bar(surf, rect, v, color):
     pygame.draw.line(surf, DIM, (cx, rect.y - 2), (cx, rect.bottom + 1))
 
 
+def draw_axis_bar(surf, rect, v, color, trigger=False, centered=True):
+    """An output axis: triggers (0..1) and uncentered axes (-1..1 shown as empty..full) fill from the left."""
+    if trigger:
+        draw_bar01(surf, rect, v, color)
+    elif centered:
+        draw_bar(surf, rect, v, color)
+    else:
+        draw_bar01(surf, rect, (v + 1) / 2, color)
+
+
 def draw_bar01(surf, rect, v, color):
     _track(surf, rect, color)
     fill = pygame.Rect(rect.x, rect.y, int(v * rect.w), rect.h)
@@ -268,6 +278,95 @@ def blit_icon(surf, name, pos):
 
 APP_ID = "JoystickMapper.Editor"
 ICON_SVG = os.path.join(HERE, "Icon.svg")
+LOGO_LINE = (22, 22, 25)  # barely lighter than BG
+_LOGO = {}
+
+
+def svg_outlines(path):
+    """The shapes of a simple SVG (paths of straight lines and curves, rectangles) as closed polygons in
+    viewBox units, plus the viewBox size. Curves are flattened into short lines."""
+    import re
+    import xml.etree.ElementTree as ET
+    root = ET.parse(path).getroot()
+    vb = [float(v) for v in root.get("viewBox", "0 0 100 100").replace(",", " ").split()]
+    shapes = []
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "rect":
+            x, y = float(el.get("x", 0)), float(el.get("y", 0))
+            w, h = float(el.get("width", 0)), float(el.get("height", 0))
+            shapes.append([(x, y), (x + w, y), (x + w, y + h), (x, y + h)])
+        elif tag == "path" and el.get("d"):
+            tokens = re.findall(r"[MmLlHhVvCcZz]|-?(?:\d+\.?\d*|\.\d+)(?:e-?\d+)?", el.get("d"))
+            pts, cur, start, cmd, k = [], (0.0, 0.0), (0.0, 0.0), "M", 0
+
+            def num():
+                nonlocal k
+                k += 1
+                return float(tokens[k - 1])
+            while k < len(tokens):
+                if tokens[k].isalpha():
+                    cmd = tokens[k]
+                    k += 1
+                    if cmd in "Zz":
+                        if len(pts) > 2:
+                            shapes.append(pts)
+                        pts, cur = [], start
+                        continue
+                rel = cmd.islower()
+                ox, oy = cur if rel else (0.0, 0.0)
+                c = cmd.upper()
+                if c in "ML":
+                    cur = (ox + num(), oy + num())
+                    if c == "M":
+                        if len(pts) > 2:
+                            shapes.append(pts)
+                        pts, start = [cur], cur
+                        cmd = "l" if rel else "L"  # more pairs after a move are lines
+                    else:
+                        pts.append(cur)
+                elif c == "H":
+                    cur = ((cur[0] if rel else 0.0) + num(), cur[1])
+                    pts.append(cur)
+                elif c == "V":
+                    cur = (cur[0], (cur[1] if rel else 0.0) + num())
+                    pts.append(cur)
+                elif c == "C":
+                    p1 = (ox + num(), oy + num())
+                    p2 = (ox + num(), oy + num())
+                    p3 = (ox + num(), oy + num())
+                    p0 = cur
+                    for n in range(1, 17):
+                        t = n / 16
+                        a, b, c_, d = (1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t * t, t ** 3
+                        pts.append((a * p0[0] + b * p1[0] + c_ * p2[0] + d * p3[0],
+                                    a * p0[1] + b * p1[1] + c_ * p2[1] + d * p3[1]))
+                    cur = p3
+                else:
+                    k += 1  # unknown: skip
+            if len(pts) > 2:
+                shapes.append(pts)
+    return shapes, (vb[2], vb[3])
+
+
+def logo_outline(size, color=LOGO_LINE):
+    """The logo's shapes as thin, smooth outlines (a faint watermark); None if Icon.svg can't be read."""
+    if size not in _LOGO:
+        out = None
+        try:
+            shapes, (vw, vh) = svg_outlines(ICON_SVG)
+            k = 4  # drawn 4x larger, then scaled down smoothly: no pixel steps
+            f = size * k / max(vw, vh)
+            big = pygame.Surface((size * k, size * k), pygame.SRCALPHA)
+            for pts in shapes:
+                pygame.draw.lines(big, color, True, [(x * f, y * f) for x, y in pts], 6)
+                for x, y in pts:  # round the corners of the thick lines
+                    pygame.draw.circle(big, color, (x * f, y * f), 3)
+            out = pygame.transform.smoothscale(big, (size, size))
+        except (OSError, ValueError, IndexError, SyntaxError, pygame.error):
+            out = None
+        _LOGO[size] = out
+    return _LOGO[size]
 
 
 def load_font(files, size):
@@ -456,6 +555,10 @@ class App:
         return t[1]
 
     # ------------------------------------------------------------ actions
+    def toggle_focus(self, key):
+        """Click on an output: focus it, or unfocus it when it already is."""
+        self.set_focus(None if self.focus == key else key)
+
     def set_focus(self, key):
         self.focus = key
         self.scroll["r"] = 0
@@ -866,6 +969,7 @@ class App:
                 new["calibration"] = copy.deepcopy(self.cfg.get("calibration", {}))
                 new["spacenav"] = copy.deepcopy(self.cfg.get("spacenav", new["spacenav"]))
                 new["icons"] = copy.deepcopy(self.cfg.get("icons", {}))
+                new["uncentered"] = copy.deepcopy(self.cfg.get("uncentered", {}))
                 _, skipped = import_profile(path, new)
         except Exception as e:  # unreadable file, bad JSON (a ValueError) or XML
             self.status = f"Import failed: {e}"
@@ -1278,9 +1382,9 @@ class App:
         if focused:
             self._focus_rect = row.inflate(8, 4)
             self._focus_cut = 7  # the row's chamfer (6) seen from 2-4 px outside
-        self.click_area(row, lambda k=focus_key: self.set_focus(k), area)
-        if focus_key[0] == "axes":  # right-click: choose the arrow icon
-            vis = row.clip(area)
+        self.click_area(row, lambda k=focus_key: self.toggle_focus(k), area)
+        if focus_key[0] == "axes":  # right-click on the icon (or its empty spot): choose the icon
+            vis = pygame.Rect(x0 + 43, yy + 1, 32, 24).clip(area)
             if vis.w > 0 and vis.h > 0:
                 self.rhits.append((vis, lambda pos, k=focus_key[1]: self.open_icon_menu(k, pos)))
         self.text(label, (x0 + 10, yy + 3), self.small, WARN if missing else (TEXT if srcs else DIM), max_w=30)
@@ -1291,7 +1395,7 @@ class App:
         bar = pygame.Rect(x0 + 77, yy + 8, w - 77 - add_w - 36 - 50, 10)
         sending = (self.out if self.kind == "vjoy" else self.xout).status(self.vid)[0] == "ok"
         color = BAR_GOOD if (sending and srcs and not missing) else BAR_GRAY
-        (draw_bar01 if trigger else draw_bar)(s, bar, v, color)
+        draw_axis_bar(s, bar, v, color, trigger, self.centered(focus_key[1]) if focus_key[0] == "axes" else True)
         self.text(f"{v:.2f}" if trigger else f"{v:+.2f}", (bar.right + 8, yy + 4), self.small, DIM)
         bar = bar.move(50, 0)  # the input count goes after the value
         if srcs:
@@ -1322,7 +1426,7 @@ class App:
             self._focus_cut = 6  # the cell's chamfer (5) seen from 2 px outside
         lab = self.rendered(self.small, label, BG if on else (TEXT if srcs else DIM))
         s.blit(lab, lab.get_rect(center=rect.center))
-        self.click_area(rect, lambda k=focus_key: self.set_focus(k), area)
+        self.click_area(rect, lambda k=focus_key: self.toggle_focus(k), area)
 
     def axis_motion(self, focus_key):
         """The arrow icon (motion) of an output axis on the current tab, or None."""
@@ -1334,6 +1438,20 @@ class App:
     def axis_icons(self, kind, vid):
         """{axis: motion} of an output device, as the user picked them."""
         return self.cfg.get("icons", {}).get(kind, {}).get(str(vid), {})
+
+    def uncentered(self):
+        """Axes of the current tab shown filling from the left (a throttle, say) instead of from the centre."""
+        return self.cfg.get("uncentered", {}).get(self.kind, {}).get(str(self.vid), [])
+
+    def centered(self, key):
+        return key not in self.uncentered()
+
+    def toggle_centered(self, key):
+        axes = [a for a in self.uncentered() if a != key]
+        if self.centered(key):
+            axes.append(key)
+        self.cfg.setdefault("uncentered", {}).setdefault(self.kind, {})[str(self.vid)] = axes
+        self.changed(f"{self.axis_label(key)}: " + ("shown with center" if self.centered(key) else "fills from the left"))
 
     def axis_label(self, key):
         return XBOX_AXIS_LABELS[key] if self.kind == "xbox" else AXIS_LABELS[key]
@@ -1509,11 +1627,23 @@ class App:
                 blit_icon(s, motion, (nx - 32, yy + 4))
             r = pygame.Rect(nx - 32, yy + 1, note.get_width() + 36, 28)
             self.click_area(r, lambda k=key, p=(nx - 32, yy + 30): self.open_icon_menu(k, p), area)
+            if not trig:  # triggers always fill from the left
+                on = self.centered(key)  # plain text with a small check box, like the icon picker
+                txt = self.rendered(self.small, "Show with center", DIM)
+                tx = r.x - 14 - txt.get_width()
+                s.blit(txt, (tx, yy + 6))
+                box = pygame.Rect(tx - 18, yy + 10, 11, 11)
+                if on:
+                    pygame.draw.rect(s, ACCENT, box, border_radius=2)
+                else:
+                    pygame.draw.rect(s, DIM, box, 1, border_radius=2)
+                self.click_area(pygame.Rect(box.x - 4, yy + 1, r.x - box.x - 6, 28),
+                                lambda k=key: self.toggle_centered(k), area)
             yy += 38
             src_h = self.axis_source_height(w - 14, trig)
             cx, cw = self.output_card(x0, w, yy, len(srcs), src_h, srcs, area)
             yy = self.output_row(label, live, srcs, "axis", lambda: self.add_axis(key), cx, cw, yy, area,
-                                 trigger=trig, missing=missing)
+                                 trigger=trig, missing=missing, centered=self.centered(key))
             for i, src in enumerate(srcs):
                 yy = self.axis_source_rows(src, cx, cw, yy, area, lambda i=i: self.remove("axes", key, i),
                                            trigger=trig)
@@ -1571,7 +1701,7 @@ class App:
         return x0 + 8, w - 14
 
     def output_row(self, label, v, srcs, accepts, add_fn, x0, w, yy, area, trigger=False,
-                   missing=False, button_on=None):
+                   missing=False, button_on=None, centered=True):
         """One output (axis / button / POV direction): live preview plus '+ Add' for the selected input."""
         s = self.screen
         sel = self.selected
@@ -1589,7 +1719,7 @@ class App:
         if button_on is not None:
             self.text("pressed" if button_on else "released", (bar.x, yy + 3), self.small, HOT if button_on else DIM)
         else:
-            (draw_bar01 if trigger else draw_bar)(s, bar, v, bar_color)
+            draw_axis_bar(s, bar, v, bar_color, trigger, centered)
             self.text(f"{v:+.2f}", (bar.right + 8, yy + 3), self.small, DIM)
         if ok:
             self.button(pygame.Rect(x0 + w - 78, yy, 78, 24), "Added" if already else "+ Add", add_fn,
@@ -1813,6 +1943,10 @@ class App:
         self.rhits = []
         GLOWS.clear()
         self.screen.fill(BG)
+        W, H = self.size()
+        logo = logo_outline(max(240, min(520, int(H * 0.55))))
+        if logo:  # faint watermark in the bottom right corner, under everything else
+            self.screen.blit(logo, (W - logo.get_width() - 6, H - logo.get_height() - 6))
         self.draw_inputs(now)
         self.draw_outputs(now)
         if getattr(self, "_link_changed", False) and not getattr(self, "_redrawing", False):

@@ -67,7 +67,7 @@ The editor has three columns:
 2. At the top, pick a tab: **vJoy 1, vJoy 2, …** or **Xbox 1, …**. **+** adds another Xbox pad.
 3. Map the selected input:
    - **Axes:** click **+ Add** on the row you want in the overview.
-   - **Buttons and hat directions:** choose the target button at the top of the details column and click **Map**. Or click a button cell or a POV direction (↑ → ↓ ←) in the overview and click **+ Add** in the details column.
+   - **Buttons and hat directions:** choose the target button at the top of the details column and click **Map**. Or click a button cell or a POV direction (↑ → ↓ ←) in the overview and click **+ Add** in the details column. Clicking an output in the overview opens it in the details column; clicking it again closes it.
 4. The output you added to opens in the details column. Click any row or button cell in the overview to open it there. Adjust each mapped input: **Invert**, **Curve**, **DZ** (deadzone), **In** and **Out**, or **Remove** it.
 5. Click **Save**. Your mapping is stored in `mapper_config.json` in this folder. If you close the editor with unsaved changes, it asks whether to save them first.
 
@@ -81,7 +81,9 @@ Clicking an input that's already mapped opens the first output it's on.
 
 Output bars are **green** while that output is actually being sent and **gray** otherwise.
 
-**Axis icons:** you can put a small icon next to an output axis to show what it controls, and the details column names it. To pick or change it, click "Set icon" (or the icon) at the top of the details column or right-click the axis in the middle. This works on vJoy devices and Xbox pads and is saved with your mapping; axes have no icon until you pick one. The menu lists every picture in the `axis_icons` folder (PNG, SVG, JPG, BMP, GIF or WEBP), named after the file. The folder comes with 3D arrows for yaw, pitch, roll, strafing and forward/back. To add your own, choose "Open icon folder..." in the menu and drop pictures in; they appear the next time you open the menu. Pictures are scaled to fit 28 × 20 pixels, so a wide picture with a transparent background works best. `make_axis_icons.py` redraws our arrows and leaves your own pictures alone.
+**Axis icons:** you can put a small icon next to an output axis to show what it controls, and the details column names it. To pick or change it, click "Set icon" (or the icon) at the top of the details column or right-click the icon (or the spot just right of the axis name) in the middle. This works on vJoy devices and Xbox pads and is saved with your mapping; axes have no icon until you pick one. The menu lists every picture in the `axis_icons` folder (PNG, SVG, JPG, BMP, GIF or WEBP), named after the file. The folder comes with 3D arrows for yaw, pitch, roll, strafing and forward/back. To add your own, choose "Open icon folder..." in the menu and drop pictures in; they appear the next time you open the menu. Pictures are scaled to fit 28 × 20 pixels, so a wide picture with a transparent background works best. `make_axis_icons.py` redraws our arrows and leaves your own pictures alone.
+
+**Show with center:** the check box next to the icon picks how an output axis bar is drawn. On (the default), the bar fills from the middle in both directions, like a stick. Off, it fills from the left, from empty at -1 to full at +1, which suits throttles and sliders. It only changes the display, not what is sent, and it is saved with your mapping. Xbox triggers always fill from the left.
 
 To switch off a single vJoy device or Xbox pad, open its tab and click **vJoy 1: enabled** (top right, under **Output**) so it reads **disabled**. Its mappings are kept, but nothing is sent and the device is released, so another program can use it. Disabled tabs are grayed out with a hollow dot. Click **Save** so **Joystick Mapper - Play** also skips it. The big **Output** button still switches everything off at once, but only for the editor window.
 
