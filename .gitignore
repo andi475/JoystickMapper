@@ -2,6 +2,7 @@
 mapper_config.json
 mapper_config.json.tmp
 mapper_error.log
+python_path.txt
 
 # Python
 __pycache__/

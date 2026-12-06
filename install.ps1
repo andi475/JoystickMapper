@@ -117,6 +117,8 @@ if (-not $py) {
     exit 1
 }
 Write-Host "Using $($py.Exe) (Python $($py.Version))"
+# play.bat and start_editor.bat use this Python too ("py -3" could pick a newer one without the packages).
+Set-Content -Path (Join-Path $here 'python_path.txt') -Value $py.Exe -Encoding ASCII
 
 Write-Step "Installing Python packages"
 & $py.Exe -m pip install --disable-pip-version-check --only-binary ':all:' -r (Join-Path $here 'requirements.txt')
