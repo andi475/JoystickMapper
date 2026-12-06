@@ -205,6 +205,67 @@ def draw_bar01(surf, rect, v, color):
     _ticks(surf, rect)
 
 
+# Arrow icons next to output axes: every picture in axis_icons/ (ours are drawn by make_axis_icons.py, users can
+# add their own). The config stores the file name without its extension; axes have no icon until one is picked.
+ICON_DIR = os.path.join(HERE, "axis_icons")
+ICON_EXTS = (".png", ".svg", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")
+ICON_SIZE = (28, 20)
+# our icons' names before they were files
+OLD_ICON_NAMES = {"yaw": "Yaw", "pitch": "Pitch", "roll": "Roll", "lateral": "Strafe left-right",
+                  "vertical": "Strafe up-down", "thrust": "Forward thrust", "forward": "Forward-back"}
+_ICON_FILES = None  # {name: path}, read again by refresh_icons()
+_ICON_CACHE = {}
+
+
+def refresh_icons():
+    """Reads the icon folder again (new, changed or deleted pictures)."""
+    global _ICON_FILES
+    _ICON_FILES = None
+    _ICON_CACHE.clear()
+
+
+def icon_files():
+    """{name: path} of the pictures in the icon folder, sorted by name."""
+    global _ICON_FILES
+    if _ICON_FILES is None:
+        try:
+            files = sorted(os.listdir(ICON_DIR), key=str.lower)
+        except OSError:
+            files = []
+        _ICON_FILES = {}
+        for f in files:
+            stem, ext = os.path.splitext(f)
+            if ext.lower() in ICON_EXTS and stem not in _ICON_FILES:
+                _ICON_FILES[stem] = os.path.join(ICON_DIR, f)
+    return _ICON_FILES
+
+
+def axis_icon(name, size=ICON_SIZE):
+    """The picture called name, fitted into size with its proportions kept; None if missing or unreadable."""
+    key = (name, size)
+    if key not in _ICON_CACHE:
+        icon = None
+        path = icon_files().get(name)
+        if path:
+            try:
+                img = pygame.image.load(path)
+                img = img.convert_alpha() if pygame.display.get_surface() else img.convert(32, pygame.SRCALPHA)
+                f = min(size[0] / img.get_width(), size[1] / img.get_height())
+                w, h = max(1, round(img.get_width() * f)), max(1, round(img.get_height() * f))
+                icon = pygame.Surface(size, pygame.SRCALPHA)
+                icon.blit(pygame.transform.smoothscale(img, (w, h)), ((size[0] - w) // 2, (size[1] - h) // 2))
+            except (pygame.error, ValueError, OSError, ZeroDivisionError):
+                icon = None
+        _ICON_CACHE[key] = icon
+    return _ICON_CACHE[key]
+
+
+def blit_icon(surf, name, pos):
+    icon = axis_icon(name)
+    if icon:
+        surf.blit(icon, pos)
+
+
 APP_ID = "JoystickMapper.Editor"
 ICON_SVG = os.path.join(HERE, "Icon.svg")
 
@@ -804,6 +865,7 @@ class App:
                 new = default_config()
                 new["calibration"] = copy.deepcopy(self.cfg.get("calibration", {}))
                 new["spacenav"] = copy.deepcopy(self.cfg.get("spacenav", new["spacenav"]))
+                new["icons"] = copy.deepcopy(self.cfg.get("icons", {}))
                 _, skipped = import_profile(path, new)
         except Exception as e:  # unreadable file, bad JSON (a ValueError) or XML
             self.status = f"Import failed: {e}"
@@ -1217,9 +1279,16 @@ class App:
             self._focus_rect = row.inflate(8, 4)
             self._focus_cut = 7  # the row's chamfer (6) seen from 2-4 px outside
         self.click_area(row, lambda k=focus_key: self.set_focus(k), area)
-        self.text(label, (x0 + 10, yy + 3), self.small, WARN if missing else (TEXT if srcs else DIM), max_w=48)
+        if focus_key[0] == "axes":  # right-click: choose the arrow icon
+            vis = row.clip(area)
+            if vis.w > 0 and vis.h > 0:
+                self.rhits.append((vis, lambda pos, k=focus_key[1]: self.open_icon_menu(k, pos)))
+        self.text(label, (x0 + 10, yy + 3), self.small, WARN if missing else (TEXT if srcs else DIM), max_w=30)
+        motion = self.axis_motion(focus_key)
+        if motion:  # the motion this axis controls, as the user picked it
+            blit_icon(s, motion, (x0 + 45, yy + 3))
         add_w = 58
-        bar = pygame.Rect(x0 + 60, yy + 8, w - 60 - add_w - 36 - 50, 10)
+        bar = pygame.Rect(x0 + 77, yy + 8, w - 77 - add_w - 36 - 50, 10)
         sending = (self.out if self.kind == "vjoy" else self.xout).status(self.vid)[0] == "ok"
         color = BAR_GOOD if (sending and srcs and not missing) else BAR_GRAY
         (draw_bar01 if trigger else draw_bar)(s, bar, v, color)
@@ -1254,6 +1323,46 @@ class App:
         lab = self.rendered(self.small, label, BG if on else (TEXT if srcs else DIM))
         s.blit(lab, lab.get_rect(center=rect.center))
         self.click_area(rect, lambda k=focus_key: self.set_focus(k), area)
+
+    def axis_motion(self, focus_key):
+        """The arrow icon (motion) of an output axis on the current tab, or None."""
+        if focus_key[0] != "axes":
+            return None
+        name = self.axis_icons(self.kind, self.vid).get(focus_key[1])
+        return OLD_ICON_NAMES.get(name, name)
+
+    def axis_icons(self, kind, vid):
+        """{axis: motion} of an output device, as the user picked them."""
+        return self.cfg.get("icons", {}).get(kind, {}).get(str(vid), {})
+
+    def axis_label(self, key):
+        return XBOX_AXIS_LABELS[key] if self.kind == "xbox" else AXIS_LABELS[key]
+
+    def set_axis_icon(self, key, motion):
+        icons = dict(self.axis_icons(self.kind, self.vid))
+        if motion:
+            icons[key] = motion
+        else:
+            icons.pop(key, None)
+        self.cfg.setdefault("icons", {}).setdefault(self.kind, {})[str(self.vid)] = icons
+        self.changed(f"Icon of {self.axis_label(key)}: " + (motion or "none"))
+
+    def open_icon_menu(self, key, pos):
+        cur = self.axis_motion(("axes", key))
+        refresh_icons()  # pictures added to the folder since show up right away
+        items = [(n, lambda n=n: self.set_axis_icon(key, n), True, n) for n in icon_files()]
+        items.append(("No icon", lambda: self.set_axis_icon(key, None), True))
+        items.append(("Open icon folder...", self.open_icon_folder, True))
+        self.menu = {"pos": pos, "title": f"Icon of {self.axis_label(key)}", "items": items,
+                     "current": cur or "No icon"}
+
+    def open_icon_folder(self):
+        os.makedirs(ICON_DIR, exist_ok=True)
+        try:
+            os.startfile(ICON_DIR)
+            self.status = "Add your own pictures (PNG, SVG...) to the icon folder; they show up in this menu"
+        except (AttributeError, OSError) as e:
+            self.status = f"Icon folder: {ICON_DIR} ({e})"
 
     def overview_heading(self, title, x0, w, yy):
         self.section(title, x0, w, yy)
@@ -1392,6 +1501,14 @@ class App:
             live = (self.xbox_outputs if xbox else self.outputs).get(self.vid, {"axes": {}})["axes"].get(key, 0.0)
             missing = not xbox and info is not None and key not in info["axes"]
             self.section(f"{name} - {label}" + (" trigger" if trig else " axis"), x0 + 8, w - 8, yy)
+            motion = self.axis_motion(("axes", key))  # the arrow icon: click to change it
+            note = self.rendered(self.small, motion or "Set icon", DIM)
+            nx = x0 + w - note.get_width()
+            s.blit(note, (nx, yy + 6))
+            if motion:
+                blit_icon(s, motion, (nx - 32, yy + 4))
+            r = pygame.Rect(nx - 32, yy + 1, note.get_width() + 36, 28)
+            self.click_area(r, lambda k=key, p=(nx - 32, yy + 30): self.open_icon_menu(k, p), area)
             yy += 38
             src_h = self.axis_source_height(w - 14, trig)
             cx, cw = self.output_card(x0, w, yy, len(srcs), src_h, srcs, area)
@@ -1573,7 +1690,8 @@ class App:
         title = self.menu.get("title")
         ih = 28
         th = 26 if title else 0
-        widths = [self.small.size(label)[0] for label, _, _ in items] + ([self.small.size(title)[0]] if title else [])
+        icon_w = 34 if any(len(it) > 3 for it in items) else 0  # items may carry an arrow icon
+        widths = [self.small.size(it[0])[0] + icon_w for it in items] + ([self.small.size(title)[0]] if title else [])
         mw = min(W - 8, max(190, max(widths) + 28))
         mh = th + ih * len(items) + 8
         x = max(4, min(self.menu["pos"][0], W - mw - 4))
@@ -1589,12 +1707,17 @@ class App:
             self.text(title, (x + 14, y + 8), self.small, DIM, max_w=mw - 24)
             pygame.draw.line(s, CARD_LINE, (x + 6, y + th + 3), (x + mw - 7, y + th + 3))
         mouse = pygame.mouse.get_pos()
-        for n, (label, fn, enabled) in enumerate(items):
+        for n, (label, fn, enabled, *icon) in enumerate(items):
             r = pygame.Rect(x + 4, y + 4 + th + n * ih, mw - 8, ih)
             if enabled and r.collidepoint(mouse):
                 chamfer(s, BUTTON_ACTIVE, r, border_radius=4)
-            self.text(label, (r.x + 10, r.y + 5), self.small,
-                      (WARN if label == "Delete" else TEXT) if enabled else DIM)
+            elif label == self.menu.get("current"):
+                chamfer(s, BUTTON, r, border_radius=4)
+            if icon:
+                blit_icon(s, icon[0], (r.x + 8, r.y + 4))
+            current = label == self.menu.get("current")
+            self.text(label, (r.x + 10 + icon_w, r.y + 5), self.small,
+                      ACCENT if current else ((WARN if label == "Delete" else TEXT) if enabled else DIM))
             if enabled:
                 self.hits.append((r, lambda f=fn: (close(), f())))
 

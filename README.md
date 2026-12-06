@@ -81,6 +81,8 @@ Clicking an input that's already mapped opens the first output it's on.
 
 Output bars are **green** while that output is actually being sent and **gray** otherwise.
 
+**Axis icons:** you can put a small icon next to an output axis to show what it controls, and the details column names it. To pick or change it, click "Set icon" (or the icon) at the top of the details column or right-click the axis in the middle. This works on vJoy devices and Xbox pads and is saved with your mapping; axes have no icon until you pick one. The menu lists every picture in the `axis_icons` folder (PNG, SVG, JPG, BMP, GIF or WEBP), named after the file. The folder comes with 3D arrows for yaw, pitch, roll, strafing and forward/back. To add your own, choose "Open icon folder..." in the menu and drop pictures in; they appear the next time you open the menu. Pictures are scaled to fit 28 × 20 pixels, so a wide picture with a transparent background works best. `make_axis_icons.py` redraws our arrows and leaves your own pictures alone.
+
 To switch off a single vJoy device or Xbox pad, open its tab and click **vJoy 1: enabled** (top right, under **Output**) so it reads **disabled**. Its mappings are kept, but nothing is sent and the device is released, so another program can use it. Disabled tabs are grayed out with a hollow dot. Click **Save** so **Joystick Mapper - Play** also skips it. The big **Output** button still switches everything off at once, but only for the editor window.
 
 ### Deleting a device's configuration

@@ -52,7 +52,9 @@ OUT_HALF_LABELS = {None: "Out: full", "pos": "Out: + half", "neg": "Out: - half"
 # ---------------------------------------------------------------- config
 def default_config():
     # calibration: {device id: {axis index (str): {"min", "max", optional "center"}}} in raw -1..1 units
-    return {"version": 3, "spacenav": {"max_raw": 350, "deadzone": 15}, "calibration": {}, "vjoy": {}, "xbox": {}}
+    # icons: {"vjoy"/"xbox": {id: {axis: motion}}}, the arrow icons shown next to output axes (editor only)
+    return {"version": 3, "spacenav": {"max_raw": 350, "deadzone": 15}, "calibration": {}, "vjoy": {}, "xbox": {},
+            "icons": {}}
 
 
 def load_config(path=CONFIG_PATH):
@@ -64,6 +66,10 @@ def load_config(path=CONFIG_PATH):
         cfg["calibration"] = data.get("calibration", {})
         cfg["vjoy"] = data.get("vjoy", {})
         cfg["xbox"] = data.get("xbox", {})
+        icons = data.get("icons", {})
+        if any(k not in ("vjoy", "xbox") for k in icons):  # first version: {vJoy id: {...}}
+            icons = {"vjoy": icons}
+        cfg["icons"] = icons
     for out in list(cfg["vjoy"].values()) + list(cfg["xbox"].values()):
         for section in ("axes", "buttons", "povs"):
             out.setdefault(section, {})
