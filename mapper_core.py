@@ -17,6 +17,9 @@ VJOY_AXES = ["x", "y", "z", "rx", "ry", "rz", "sl0", "sl1"]
 VJOY_USAGES = {name: 0x30 + i for i, name in enumerate(VJOY_AXES)}
 AXIS_LABELS = {"x": "X", "y": "Y", "z": "Z", "rx": "RX", "ry": "RY", "rz": "RZ", "sl0": "SL0", "sl1": "SL1"}
 MAX_VJOY_ID = 16
+# GetVJDStatus() results we care about (vJoy's VjdStat enum: 0 owned, 1 free, 2 busy, 3 missing)
+VJD_STAT_BUSY = 2     # opened by another program
+VJD_STAT_MISS = 3     # not enabled in Configure vJoy
 
 SPACENAV_ID = "SpaceNavigator"
 SPACENAV_AXES = ["X", "Y", "Z", "RX", "RY", "RZ"]
@@ -123,10 +126,13 @@ def save_config(cfg, path=CONFIG_PATH):
 
 
 def vjoy_out(cfg, vid):
+    """The config entry of vJoy device vid. Note: creates an empty entry if there is none yet, so just
+    looking at an output adds it to the config (saved with the next save)."""
     return cfg["vjoy"].setdefault(str(vid), {"axes": {}, "buttons": {}, "povs": {}})
 
 
 def xbox_out(cfg, pid):
+    """Like vjoy_out(), for virtual Xbox pad pid (also creates the entry)."""
     return cfg.setdefault("xbox", {}).setdefault(str(pid), {"axes": {}, "buttons": {}, "povs": {}})
 
 
@@ -149,6 +155,8 @@ def _bez(a, b, c, d, t):
 
 
 def _bezier_eval(pts, x):
+    """y at x on a chain of cubic Bezier segments (p0 c1 c2 p1 c1 c2 p2 ...). A Bezier is defined by a
+    parameter t, not by x, so t is found by bisection: that assumes x only grows along each segment."""
     if x <= pts[0][0]:
         return pts[0][1]
     for s in range(0, len(pts) - 1, 3):
@@ -176,6 +184,12 @@ def _linear_eval(pts, x):
 
 
 def apply_curve(v, curve):
+    """Bend an axis value v (-1..1) with a response curve. curve is one of:
+      None / {}                                  -> unchanged (linear)
+      {"preset": "Soft"}                         -> sign(v) * |v| ** exponent, see PRESET_CURVES
+      {"type": "linear", "points": [[x, y], ...]} -> straight lines between the points (the editor's custom curves)
+      {"type": "bezier", "points": [...]}       -> Bezier chain, 3n+1 points (from Gremlin imports)
+    "mirror": true on a custom curve only matters for editing (the points are kept symmetric)."""
     if not curve:
         return v
     if "preset" in curve:
@@ -458,6 +472,8 @@ class Inputs:
 
 # ---------------------------------------------------------------- output
 def hat_to_pov(x, y):
+    """Hat (x, y in -1/0/1, y = 1 is up) -> continuous POV value as vJoy wants it: hundredths of a degree,
+    0 = up, clockwise (9000 = right), -1 = centered."""
     if x == 0 and y == 0:
         return -1
     return int(round(math.degrees(math.atan2(x, y)) % 360 * 100)) % 36000
@@ -522,7 +538,7 @@ class VJoyOutput:
         for vid in range(1, MAX_VJOY_ID + 1):
             try:
                 st = self.vj.GetVJDStatus(vid)
-                if st == 3:  # missing
+                if st == VJD_STAT_MISS:
                     continue
                 self._info[vid] = {
                     "status": st,
@@ -562,10 +578,10 @@ class VJoyOutput:
             return None
         self.retry_at[vid] = now + 3.0
         st = self.vj.GetVJDStatus(vid)
-        if st == 3:
+        if st == VJD_STAT_MISS:
             self.errors[vid] = "not enabled in Configure vJoy"
             return None
-        if st == 2:
+        if st == VJD_STAT_BUSY:
             self.errors[vid] = "in use by another program (Joystick Gremlin? mapper running twice?)"
             return None
         try:
@@ -639,7 +655,7 @@ class VJoyOutput:
                         continue
                     key = ("a", name)
                     current.add(key)
-                    val = int(0x4000 + v * 0x3FFF)
+                    val = int(0x4000 + v * 0x3FFF)  # -1..1 -> vJoy's 1..32767 (0x4000 = center)
                     if last.get(key) != val:
                         dev.set_axis(VJOY_USAGES[name], val)
                         last[key] = val

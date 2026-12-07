@@ -538,9 +538,12 @@ class App:
         self.scroll = {"l": 0, "m": 0, "r": 0}      # inputs, output overview, output details
         self.max_scroll = {"l": 0, "m": 0, "r": 0}
         self.focus = None  # output shown in the details column: (section, key), e.g. ("axes", "x")
-        self.hits = []
-        self.rhits = []      # right-click targets (axis rows -> context menu)
-        self.menu = None     # open context menu: {"pos": (x, y), "items": [(label, fn, enabled)]}
+        # Click targets, rebuilt on every draw: (rect, fn). The last one added is on top and wins.
+        self.hits = []       # left click: fn()
+        self.rhits = []      # right click (tabs, device names, axis icons, curve points, ...): fn(pos)
+        # open context menu: {"pos": (x, y), "items": [(label, fn, enabled[, icon]), ...],
+        #                     optional "title": shown on top, "current": label of the item to highlight}
+        self.menu = None
         self.calib = None    # open calibration dialog state, see open_calibration()
         self.curve_open = None  # the mapped axis input whose curve editor is open in the details
         self.drag = None     # while the left mouse button is held: called with the mouse position each frame
@@ -596,7 +599,8 @@ class App:
         self.status = msg + "  (not saved yet)"
 
     def touch(self, key, active, now):
-        """Track activity for glow + 'last used'. active: float for axes, bool for buttons."""
+        """Track activity for glow + 'last used'. active: float for axes, bool for buttons.
+        Returns the time this input last moved / was pressed (-1e9 = never), for fading the glow."""
         t = self.track.get(key)
         if isinstance(active, bool):
             if t is None:
@@ -884,6 +888,7 @@ class App:
         n = len(pts)
         x, y = self.graph_to_curve(g, pos)
         mirror = c.get("mirror")
+        # a mirrored curve's points are symmetric around the middle: point i's partner is n - 1 - i
         if mirror and i == n - 1 - i:
             return  # the middle of a mirrored curve stays at 0
         if i == 0 or i == n - 1:
@@ -1550,6 +1555,7 @@ class App:
         motion = self.axis_motion(focus_key)
         if motion:  # the motion this axis controls, as the user picked it
             blit_icon(s, motion, (x0 + 45, yy + 3))
+        # columns: label at +10 | icon at +43 (32 wide) | bar from +77 | value (50) | count (36) | + Add (add_w)
         add_w = 58
         bar = pygame.Rect(x0 + 77, yy + 8, w - 77 - add_w - 36 - 50, 10)
         sending = (self.out if self.kind == "vjoy" else self.xout).status(self.vid)[0] == "ok"
@@ -2306,6 +2312,8 @@ class App:
             if not self.minimized and now - last_draw >= DRAW_INTERVAL:
                 last_draw = now
                 self.draw_frame(now)
+                # Clicks are handled after drawing, so hits / rhits describe exactly what is on screen now.
+                # Search from the end: what was drawn last is on top (menus, dialogs) and gets the click.
                 for pos in clicks:
                     for rect, fn in reversed(self.hits):
                         if rect.collidepoint(pos):
