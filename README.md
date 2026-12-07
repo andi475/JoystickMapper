@@ -1,10 +1,9 @@
 # Joystick Mapper
 
-Combines your joysticks, throttles, 3Dconnexion SpaceNavigator and other game controllers into virtual **vJoy** devices or **Xbox 360** pads, for games that only support one controller.
+Combines your joysticks, throttles, 3Dconnexion SpaceNavigator and other game controllers into virtual **vJoy** devices.
 
 - Several inputs on one output axis are **added together**, e.g. a stick twist and a SpaceNavigator on one axis.
 - Per input: **invert**, **deadzone**, **response curve** (presets or your own points), and **input/output halves**.
-- Hats are four buttons, so any button or hat direction can go to any output button or POV direction.
 - Imports **Joystick Gremlin R13** profiles.
 
 ![Editor](docs/screenshot.png)
