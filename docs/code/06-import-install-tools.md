@@ -4,17 +4,19 @@
 
 `import_profile(path, cfg)` reads a Joystick Gremlin R13 profile (`.xml`) and writes its plain remaps into `cfg["vjoy"]`. It returns `(count, skipped)`, where `skipped` is a list of human-readable notes about what it could not take over.
 
+Each box is an XML element of the profile, with an example of its attributes:
+
 ```mermaid
 flowchart TD
-    P["&lt;profile&gt;"] --> D["&lt;device type='joystick' name='T.16000M'&gt;"]
-    D --> MO["&lt;mode name='Default'&gt;<br/>(only one mode is imported)"]
-    MO --> IN["&lt;axis id=1&gt; / &lt;button id=3&gt; / &lt;hat id=1&gt;"]
-    IN --> C["&lt;container type='basic'&gt;<br/>(other types → skipped)"]
-    C --> AS["&lt;action-set&gt;"]
-    AS --> RM["&lt;remap vjoy='1' axis='2'/&gt;"]
-    AS --> RC["&lt;response-curve&gt;&lt;mapping&gt; control points"]
-    RM --> OUT["cfg['vjoy']['1']['axes']['y'].append(source)"]
-    RC -- "_curve(): invert? linear or bezier points" --> OUT
+    P["<b>profile</b>"] --> D["<b>device</b><br/>type = joystick, name = T.16000M"]
+    D --> MO["<b>mode</b><br/>name = Default<br/>(only one mode is imported)"]
+    MO --> IN["<b>axis</b> id = 1 / <b>button</b> id = 3 / <b>hat</b> id = 1"]
+    IN --> C["<b>container</b><br/>type = basic<br/>(other types are skipped)"]
+    C --> AS["<b>action-set</b>"]
+    AS --> RM["<b>remap</b><br/>vjoy = 1, axis = 2"]
+    AS --> RC["<b>response-curve</b> → <b>mapping</b><br/>control points"]
+    RM --> OUT["cfg['vjoy']['1']['axes']['y']<br/>.append(source)"]
+    RC -- "_curve(): invert?<br/>linear or bezier points" --> OUT
 ```
 
 Details that are easy to get wrong:
